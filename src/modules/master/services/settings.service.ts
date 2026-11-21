@@ -1,53 +1,21 @@
-import { Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { InjectConnection } from '@nestjs/mongoose';
 import { Connection, Types } from 'mongoose';
-import { AuthenticatedUser, UserRole } from '../../../common/enums/role.enum';
+import { AuthenticatedUser } from '../../../common/enums/role.enum';
+import { getConnectedDb } from '../../../common/helpers/mongo.helper';
 import { COLLECTION_NAMES } from '../../../database/json-schemas/constants';
 import { UpdateSystemSettingsDto } from '../dto/master.dto';
+import {
+  AfipSettings,
+  GlobalSystemSettings,
+  MercadoPagoSettings,
+  buildUpdatedGlobalSettingsPayload,
+  createDefaultGlobalSettings,
+} from '../domain/master-settings.types';
+import { executeSessionKillSwitch } from '../helpers/session-kill-switch.helper';
 import { AuditService } from './audit.service';
 
-export interface MercadoPagoSettings {
-  isEnabled: boolean;
-  isSandbox: boolean;
-  publicKey: string | null;
-  accessToken: string | null;
-  webhookSecret: string | null;
-  posId: string | null;
-  userId: string | null;
-  updatedAt: Date | null;
-}
-
-export interface AfipSettings {
-  isEnabled: boolean;
-  isProduction: boolean;
-  cuit: string | null;
-  puntoVenta: number | null;
-  cert: string | null;
-  privateKey: string | null;
-  wsaaToken?: string | null;
-  wsaaSign?: string | null;
-  wsaaExpiresAt?: Date | null;
-  defaultConcepto: number; // 1 = Productos, 2 = Servicios, 3 = Productos y Servicios
-  defaultCbteTipo: number; // 6 = Factura B, 1 = Factura A, 11 = Factura C
-  updatedAt: Date | null;
-}
-
-export interface GlobalSystemSettings {
-  key: 'GLOBAL_CONFIG';
-  businessName: string;
-  receiptFooterText: string | null;
-  maxCrmDiscountPercentage: number;
-  defaultTaxRateBasisPoints: number;
-  maintenanceMode: {
-    posPaused: boolean;
-    crmPaused: boolean;
-    reason: string | null;
-  };
-  mercadoPago?: MercadoPagoSettings | null;
-  afip?: AfipSettings | null;
-  lastKillSwitchAt?: Date | null;
-  updatedAt: Date;
-}
+export { AfipSettings, GlobalSystemSettings, MercadoPagoSettings };
 
 const SETTINGS_CACHE_TTL_MS = 30_000;
 
@@ -73,10 +41,7 @@ export class SettingsService {
   }
 
   private get db() {
-    if (!this.connection.db) {
-      throw new ServiceUnavailableException('Base de datos no conectada');
-    }
-    return this.connection.db;
+    return getConnectedDb(this.connection);
   }
 
   async getSettings(forceRefresh = false): Promise<GlobalSystemSettings> {
@@ -95,20 +60,7 @@ export class SettingsService {
 
     const resolved: GlobalSystemSettings = doc
       ? (doc as unknown as GlobalSystemSettings)
-      : {
-          key: 'GLOBAL_CONFIG',
-          businessName: 'JustiMobile POS & CRM',
-          receiptFooterText: '¡Gracias por su compra!',
-          maxCrmDiscountPercentage: 100,
-          defaultTaxRateBasisPoints: 1600,
-          maintenanceMode: {
-            posPaused: false,
-            crmPaused: false,
-            reason: null,
-          },
-          lastKillSwitchAt: null,
-          updatedAt: new Date(),
-        };
+      : createDefaultGlobalSettings();
 
     if (resolved.lastKillSwitchAt) {
       const ksDate =
@@ -128,29 +80,12 @@ export class SettingsService {
   async updateSettings(dto: UpdateSystemSettingsDto, actor: AuthenticatedUser) {
     const now = new Date();
     const current = await this.getSettings(true);
-
-    const updatedPayload = {
-      businessName: dto.businessName ?? current.businessName,
-      receiptFooterText:
-        dto.receiptFooterText !== undefined
-          ? dto.receiptFooterText
-          : current.receiptFooterText,
-      maxCrmDiscountPercentage:
-        dto.maxCrmDiscountPercentage ?? current.maxCrmDiscountPercentage,
-      defaultTaxRateBasisPoints:
-        dto.defaultTaxRateBasisPoints ?? current.defaultTaxRateBasisPoints,
-      maintenanceMode: dto.maintenanceMode
-        ? {
-            posPaused: dto.maintenanceMode.posPaused,
-            crmPaused: dto.maintenanceMode.crmPaused,
-            reason: dto.maintenanceMode.reason ?? null,
-          }
-        : current.maintenanceMode,
-      updatedByUserId: Types.ObjectId.isValid(actor.sub)
-        ? new Types.ObjectId(actor.sub)
-        : null,
-      updatedAt: now,
-    };
+    const { updatedPayload, newSettings } = buildUpdatedGlobalSettingsPayload(
+      dto,
+      current,
+      actor,
+      now,
+    );
 
     await this.db.collection(COLLECTION_NAMES.SYSTEM_SETTINGS).updateOne(
       { key: 'GLOBAL_CONFIG' },
@@ -164,14 +99,6 @@ export class SettingsService {
       },
       { upsert: true },
     );
-
-    const newSettings: GlobalSystemSettings = {
-      key: 'GLOBAL_CONFIG',
-      ...updatedPayload,
-      mercadoPago: current.mercadoPago ?? null,
-      afip: current.afip ?? null,
-      lastKillSwitchAt: current.lastKillSwitchAt ?? null,
-    };
 
     SettingsService.cachedSettings = newSettings;
     SettingsService.cacheExpiresAt = Date.now() + SETTINGS_CACHE_TTL_MS;
@@ -204,54 +131,27 @@ export class SettingsService {
       }
     }
     const globalSettings = await this.getSettings();
-    return (globalSettings[key] ?? null) as NonNullable<GlobalSystemSettings[K]> | null;
+    return (globalSettings[key] ?? null) as NonNullable<
+      GlobalSystemSettings[K]
+    > | null;
   }
 
   async revokeAllMobileSessions(actor: AuthenticatedUser) {
-    const now = new Date();
-    const res = await this.db.collection(COLLECTION_NAMES.USERS).updateMany(
-      { role: { $ne: UserRole.MASTER } },
-      {
-        $set: {
-          refreshTokenHash: null,
-          updatedAt: now,
-        },
-      },
-    );
-
-    await this.db.collection(COLLECTION_NAMES.SYSTEM_SETTINGS).updateOne(
-      { key: 'GLOBAL_CONFIG' },
-      {
-        $set: {
-          lastKillSwitchAt: now,
-          updatedAt: now,
-        },
-      },
-    );
-
-    // Invalidar inmediatamente en memoria todos los AccessTokens emitidos antes o en este segundo
-    SettingsService.lastKillSwitchTimestampSec = Math.ceil(
-      now.getTime() / 1000,
-    );
-    if (SettingsService.cachedSettings) {
-      SettingsService.cachedSettings = {
-        ...SettingsService.cachedSettings,
-        lastKillSwitchAt: now,
-        updatedAt: now,
-      };
-    }
-
-    await this.auditService.recordAuditLog({
-      action: 'KILL_SWITCH_REVOKE_ALL_SESSIONS',
+    return executeSessionKillSwitch({
+      db: this.db,
+      auditService: this.auditService,
       actor,
-      targetCollection: COLLECTION_NAMES.USERS,
-      targetId: 'ALL_NON_MASTER_USERS',
-      metadata: { revokedSessionsCount: res.modifiedCount },
+      onPersisted: (now, killSwitchTimestampSec) => {
+        // Invalidar inmediatamente en memoria todos los AccessTokens emitidos antes o en este segundo
+        SettingsService.lastKillSwitchTimestampSec = killSwitchTimestampSec;
+        if (SettingsService.cachedSettings) {
+          SettingsService.cachedSettings = {
+            ...SettingsService.cachedSettings,
+            lastKillSwitchAt: now,
+            updatedAt: now,
+          };
+        }
+      },
     });
-
-    return {
-      revokedUsersCount: res.modifiedCount,
-      executedAt: now.toISOString(),
-    };
   }
 }

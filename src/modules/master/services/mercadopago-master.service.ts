@@ -1,30 +1,25 @@
-import {
-  BadRequestException,
-  Injectable,
-  Logger,
-  ServiceUnavailableException,
-} from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { InjectConnection } from '@nestjs/mongoose';
-import { Connection, Types } from 'mongoose';
+import { Connection } from 'mongoose';
 import { AuthenticatedUser } from '../../../common/enums/role.enum';
+import { fetchWithTimeout } from '../../../common/helpers/http.helper';
+import { getConnectedDb } from '../../../common/helpers/mongo.helper';
 import { COLLECTION_NAMES } from '../../../database/json-schemas/constants';
+import {
+  MaskedMercadoPagoResponse,
+  buildNextMercadoPagoSettings,
+  toMaskedMercadoPagoResponse,
+} from '../domain/integration-secrets.helper';
 import { UpdateMercadoPagoSettingsDto } from '../dto/master.dto';
+import {
+  loadTenantIntegration,
+  persistTenantIntegration,
+  resolveRawTenantIntegration,
+} from '../helpers/tenant-integration-store.helper';
 import { AuditService } from './audit.service';
 import { MercadoPagoSettings, SettingsService } from './settings.service';
 
-export interface MaskedMercadoPagoResponse {
-  isEnabled: boolean;
-  isSandbox: boolean;
-  publicKey: string | null;
-  accessTokenMasked: string | null;
-  hasAccessToken: boolean;
-  hasWebhookSecret: boolean;
-  posId: string | null;
-  userId: string | null;
-  companyId?: string | null;
-  companyName?: string | null;
-  updatedAt: string | null;
-}
+export { MaskedMercadoPagoResponse };
 
 @Injectable()
 export class MercadoPagoMasterService {
@@ -37,91 +32,29 @@ export class MercadoPagoMasterService {
   ) {}
 
   private get db() {
-    if (!this.connection.db) {
-      throw new ServiceUnavailableException('Base de datos no conectada');
-    }
-    return this.connection.db;
-  }
-
-  private maskToken(token: string | null | undefined): string | null {
-    if (!token || token.trim().length === 0) return null;
-    const clean = token.trim();
-    if (clean.length <= 12) return '****';
-    const prefix = clean.slice(0, 8);
-    const suffix = clean.slice(-4);
-    return `${prefix}-****-****-${suffix}`;
+    return getConnectedDb(this.connection);
   }
 
   async getSettings(
     maskSecrets = true,
     companyId?: string,
   ): Promise<MaskedMercadoPagoResponse> {
-    let mp: MercadoPagoSettings | null = null;
-    let targetCompany: any = null;
-
-    if (companyId && Types.ObjectId.isValid(companyId)) {
-      targetCompany = await this.db
-        .collection(COLLECTION_NAMES.COMPANIES)
-        .findOne({ _id: new Types.ObjectId(companyId) });
-      if (targetCompany?.mercadoPago) {
-        mp = targetCompany.mercadoPago;
-      }
-    }
-
-    if (!mp) {
-      const globalSettings = await this.settingsService.getSettings();
-      mp = globalSettings.mercadoPago || null;
-    }
-
-    if (!mp) {
-      return {
-        isEnabled: false,
-        isSandbox: true,
-        publicKey: null,
-        accessTokenMasked: null,
-        hasAccessToken: false,
-        hasWebhookSecret: false,
-        posId: null,
-        userId: null,
-        companyId: targetCompany?._id?.toString() || null,
-        companyName: targetCompany?.name || null,
-        updatedAt: null,
-      };
-    }
-
-    return {
-      isEnabled: Boolean(mp.isEnabled),
-      isSandbox: mp.isSandbox ?? true,
-      publicKey: mp.publicKey || null,
-      accessTokenMasked: maskSecrets
-        ? this.maskToken(mp.accessToken)
-        : mp.accessToken,
-      hasAccessToken: Boolean(mp.accessToken && mp.accessToken.trim().length > 0),
-      hasWebhookSecret: Boolean(
-        mp.webhookSecret && mp.webhookSecret.trim().length > 0,
-      ),
-      posId: mp.posId || null,
-      userId: mp.userId || null,
-      companyId: targetCompany?._id?.toString() || null,
-      companyName: targetCompany?.name || null,
-      updatedAt: mp.updatedAt ? new Date(mp.updatedAt).toISOString() : null,
-    };
+    const { settings, targetCompany } = await loadTenantIntegration({
+      db: this.db,
+      settingsService: this.settingsService,
+      key: 'mercadoPago',
+      companyId,
+    });
+    return toMaskedMercadoPagoResponse(settings, targetCompany, maskSecrets);
   }
 
   async getRawSettings(companyId?: string): Promise<MercadoPagoSettings | null> {
-    if (typeof this.settingsService.resolveIntegrationSettings === 'function') {
-      return this.settingsService.resolveIntegrationSettings('mercadoPago', companyId);
-    }
-    if (companyId && Types.ObjectId.isValid(companyId)) {
-      const targetCompany: any = await this.db
-        .collection(COLLECTION_NAMES.COMPANIES)
-        .findOne({ _id: new Types.ObjectId(companyId) });
-      if (targetCompany?.mercadoPago) {
-        return targetCompany.mercadoPago;
-      }
-    }
-    const globalSettings = await this.settingsService.getSettings();
-    return globalSettings.mercadoPago || null;
+    return resolveRawTenantIntegration({
+      db: this.db,
+      settingsService: this.settingsService,
+      key: 'mercadoPago',
+      companyId,
+    });
   }
 
   async updateSettings(
@@ -130,93 +63,25 @@ export class MercadoPagoMasterService {
     companyId?: string,
   ): Promise<MaskedMercadoPagoResponse> {
     const now = new Date();
-    let existingMp: MercadoPagoSettings | null = null;
-    let targetCompany: any = null;
+    const { settings: existingMp, targetCompany } = await loadTenantIntegration({
+      db: this.db,
+      settingsService: this.settingsService,
+      key: 'mercadoPago',
+      companyId,
+      forceRefreshGlobal: true,
+    });
 
-    if (companyId && Types.ObjectId.isValid(companyId)) {
-      targetCompany = await this.db
-        .collection(COLLECTION_NAMES.COMPANIES)
-        .findOne({ _id: new Types.ObjectId(companyId) });
-      if (targetCompany?.mercadoPago) {
-        existingMp = targetCompany.mercadoPago;
-      }
-    }
-
-    if (!existingMp) {
-      const currentSettings = await this.settingsService.getSettings(true);
-      existingMp = currentSettings.mercadoPago || null;
-    }
-
-    let resolvedAccessToken = existingMp?.accessToken || null;
-    if (dto.accessToken !== undefined) {
-      if (dto.accessToken === null || dto.accessToken.trim() === '') {
-        resolvedAccessToken = null;
-      } else if (!dto.accessToken.includes('****')) {
-        resolvedAccessToken = dto.accessToken.trim();
-      }
-    }
-
-    let resolvedWebhookSecret = existingMp?.webhookSecret || null;
-    if (dto.webhookSecret !== undefined) {
-      if (dto.webhookSecret === null || dto.webhookSecret.trim() === '') {
-        resolvedWebhookSecret = null;
-      } else if (!dto.webhookSecret.includes('****')) {
-        resolvedWebhookSecret = dto.webhookSecret.trim();
-      }
-    }
-
-    const newMp: MercadoPagoSettings = {
-      isEnabled: dto.isEnabled ?? existingMp?.isEnabled ?? false,
-      isSandbox: dto.isSandbox ?? existingMp?.isSandbox ?? true,
-      publicKey:
-        dto.publicKey !== undefined
-          ? dto.publicKey?.trim() || null
-          : existingMp?.publicKey || null,
-      accessToken: resolvedAccessToken,
-      webhookSecret: resolvedWebhookSecret,
-      posId:
-        dto.posId !== undefined
-          ? dto.posId?.trim() || null
-          : existingMp?.posId || null,
-      userId:
-        dto.userId !== undefined
-          ? dto.userId?.trim() || null
-          : existingMp?.userId || null,
-      updatedAt: now,
-    };
-
-    if (companyId && Types.ObjectId.isValid(companyId)) {
-      await this.db.collection(COLLECTION_NAMES.COMPANIES).updateOne(
-        { _id: new Types.ObjectId(companyId) },
-        {
-          $set: {
-            mercadoPago: newMp,
-            mercadoPagoEnabled: newMp.isEnabled,
-            updatedAt: now,
-          },
-        },
-      );
-      if (targetCompany?.isDefault) {
-        await this.db.collection(COLLECTION_NAMES.SYSTEM_SETTINGS).updateOne(
-          { key: 'GLOBAL_CONFIG' },
-          { $set: { mercadoPago: newMp, updatedAt: now } },
-          { upsert: true },
-        );
-        await this.settingsService.getSettings(true);
-      }
-    } else {
-      await this.db.collection(COLLECTION_NAMES.SYSTEM_SETTINGS).updateOne(
-        { key: 'GLOBAL_CONFIG' },
-        {
-          $set: {
-            mercadoPago: newMp,
-            updatedAt: now,
-          },
-        },
-        { upsert: true },
-      );
-      await this.settingsService.getSettings(true);
-    }
+    const newMp = buildNextMercadoPagoSettings({ dto, existingMp, now });
+    await persistTenantIntegration({
+      db: this.db,
+      settingsService: this.settingsService,
+      key: 'mercadoPago',
+      value: newMp,
+      companyId,
+      targetCompany,
+      extraCompanyFields: { mercadoPagoEnabled: newMp.isEnabled },
+      now,
+    });
 
     await this.auditService.recordAuditLog({
       action: 'MASTER_MERCADOPAGO_SETTINGS_UPDATED',
@@ -256,25 +121,22 @@ export class MercadoPagoMasterService {
       );
     }
 
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 12_000);
     try {
-      const res = await fetch('https://api.mercadopago.com/users/me', {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'User-Agent': 'JustiMobile-POS-Master/1.0',
+      const { response: res } = await fetchWithTimeout(
+        'https://api.mercadopago.com/users/me',
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'User-Agent': 'JustiMobile-POS-Master/1.0',
+          },
         },
-        signal: controller.signal,
-      });
+        12_000,
+      );
 
       const data = await res.json().catch(() => null);
-
       if (!res.ok || !data) {
-        const errorMsg =
-          data?.message || data?.error || `Error HTTP ${res.status}`;
-        throw new BadRequestException(
-          `Mercado Pago rechazó la conexión: ${errorMsg}`,
-        );
+        const errorMsg = data?.message || data?.error || `Error HTTP ${res.status}`;
+        throw new BadRequestException(`Mercado Pago rechazó la conexión: ${errorMsg}`);
       }
 
       await this.auditService.recordAuditLog({
@@ -282,11 +144,7 @@ export class MercadoPagoMasterService {
         actor,
         targetCollection: COLLECTION_NAMES.SYSTEM_SETTINGS,
         targetId: 'MERCADOPAGO_API',
-        metadata: {
-          siteId: data.site_id,
-          nickname: data.nickname,
-          collectorId: data.id,
-        },
+        metadata: { siteId: data.site_id, nickname: data.nickname, collectorId: data.id },
       });
 
       return {
@@ -309,8 +167,6 @@ export class MercadoPagoMasterService {
       throw new BadRequestException(
         `No fue posible comunicarse con la API de Mercado Pago: ${msg}`,
       );
-    } finally {
-      clearTimeout(timeoutId);
     }
   }
 }

@@ -1,22 +1,22 @@
-import {
-  BadRequestException,
-  Injectable,
-  Logger,
-  Optional,
-  ServiceUnavailableException,
-} from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectConnection } from '@nestjs/mongoose';
-import { Connection, Types } from 'mongoose';
+import { Connection } from 'mongoose';
+import {
+  getConnectedDb,
+  parseObjectIdOrThrow,
+} from '../../../common/helpers/mongo.helper';
 import { COLLECTION_NAMES } from '../../../database/json-schemas/constants';
 import { AfipSettings, SettingsService } from '../../master/services/settings.service';
 import { SaleAfipInvoice } from '../../sales/schemas/sale.schema';
-import { AFIP_CBTE_TIPO, AFIP_DOC_TIPO } from '../afip.constants';
+import { AFIP_CBTE_TIPO } from '../afip.constants';
 import {
-  calculateAfipAmounts,
-  resolveCondicionIvaReceptorId,
-} from '../domain/afip-amounts.calculator';
-import { cleanCuit, validateCuit } from '../domain/afip-cuit.validator';
-import { generateAfipQrUrl } from '../domain/afip-qr.generator';
+  buildRequestCaeParams,
+  buildSaleAfipInvoice,
+  resolveCbteTipo as resolveCbteTipoDomain,
+  resolveRecipientDocument,
+  validateAfipEmissionConfig,
+} from '../domain/afip-voucher.resolver';
+import { KeyedAsyncQueue } from '../helpers/keyed-sequence-queue';
 import { AfipWsaaService } from './afip-wsaa.service';
 import { AfipWsfeService } from './afip-wsfe.service';
 
@@ -33,7 +33,7 @@ export class AfipInvoiceService {
   private readonly logger = new Logger(AfipInvoiceService.name);
   private readonly wsaaService: AfipWsaaService;
   private readonly wsfeService: AfipWsfeService;
-  private readonly voucherQueues = new Map<string, Promise<unknown>>();
+  private readonly sequenceQueue = new KeyedAsyncQueue();
 
   constructor(
     @InjectConnection() private readonly connection: Connection,
@@ -45,13 +45,6 @@ export class AfipInvoiceService {
     this.wsfeService = wsfeService ?? new AfipWsfeService();
   }
 
-  private get db() {
-    if (!this.connection.db) {
-      throw new ServiceUnavailableException('Base de datos no conectada');
-    }
-    return this.connection.db;
-  }
-
   private async resolveAfipSettings(
     companyId?: string | null,
   ): Promise<AfipSettings | null> {
@@ -60,22 +53,6 @@ export class AfipInvoiceService {
     }
     const settings = await this.settingsService.getSettings();
     return settings.afip ?? null;
-  }
-
-  /**
-   * Serializa solicitudes de numeración y CAE por (cuit, ptoVta, cbteTipo) para evitar
-   * colisiones secuenciales si dos ventas se cobran en el mismo segundo.
-   */
-  private enqueueBySequence<T>(key: string, fn: () => Promise<T>): Promise<T> {
-    const prev = this.voucherQueues.get(key) ?? Promise.resolve();
-    const run = prev.catch(() => undefined).then(fn);
-    const tracked = run.finally(() => {
-      if (this.voucherQueues.get(key) === tracked) {
-        this.voucherQueues.delete(key);
-      }
-    });
-    this.voucherQueues.set(key, tracked);
-    return run;
   }
 
   /**
@@ -94,15 +71,7 @@ export class AfipInvoiceService {
     condicionIva?: string | null,
     defaultCbteTipo: number = AFIP_CBTE_TIPO.FACTURA_B,
   ): number {
-    if (!condicionIva) return defaultCbteTipo;
-    const cond = condicionIva.toUpperCase().trim();
-    if (cond.includes('INSCRIPTO') || cond.includes('RESPONSABLE')) {
-      return AFIP_CBTE_TIPO.FACTURA_A;
-    }
-    if (cond.includes('MONOTRIBUTO')) {
-      return AFIP_CBTE_TIPO.FACTURA_C;
-    }
-    return AFIP_CBTE_TIPO.FACTURA_B;
+    return resolveCbteTipoDomain(condicionIva, defaultCbteTipo);
   }
 
   /**
@@ -114,7 +83,6 @@ export class AfipInvoiceService {
     options?: EmitInvoiceOptions,
   ): Promise<SaleAfipInvoice | null> {
     const afip = await this.resolveAfipSettings(options?.companyId);
-
     if (!afip || !afip.isEnabled) {
       this.logger.debug(
         `Venta ${saleId} omitida de emisión fiscal AFIP (Facturación Electrónica desactivada).`,
@@ -122,150 +90,73 @@ export class AfipInvoiceService {
       return null;
     }
 
-    if (!Types.ObjectId.isValid(saleId)) {
-      throw new BadRequestException('ID de venta inválido');
-    }
-
-    const sale = await this.db.collection(COLLECTION_NAMES.SALES).findOne({
-      _id: new Types.ObjectId(saleId),
-    });
-
+    const saleObjectId = parseObjectIdOrThrow(saleId, 'ID de venta inválido');
+    const salesCol = getConnectedDb(this.connection).collection(COLLECTION_NAMES.SALES);
+    const sale = await salesCol.findOne({ _id: saleObjectId });
     if (!sale) {
       throw new BadRequestException('Venta no encontrada para emitir factura fiscal');
     }
-
-    // Idempotencia: si ya tiene CAE asignado, devuelve la factura existente
     if (sale.afipInvoice) {
       return sale.afipInvoice as SaleAfipInvoice;
     }
 
-    const cuitEmpresa = cleanCuit(afip.cuit);
-    if (!cuitEmpresa || !validateCuit(cuitEmpresa)) {
-      throw new BadRequestException(
-        'El CUIT configurado para AFIP en Control Master es inválido o está vacío.',
-      );
-    }
-
-    if (!afip.cert?.trim() || !afip.privateKey?.trim()) {
-      throw new BadRequestException(
-        'Falta cargar el certificado X.509 y la clave privada de AFIP en Control Master.',
-      );
-    }
-
-    const ptoVta = afip.puntoVenta ?? 1;
+    const config = validateAfipEmissionConfig(afip);
     const cbteTipo =
       options?.cbteTipoOverride ??
-      this.resolveCbteTipo(
-        options?.condicionIva,
-        afip.defaultCbteTipo ?? AFIP_CBTE_TIPO.FACTURA_B,
-      );
+      this.resolveCbteTipo(options?.condicionIva, config.defaultCbteTipo);
+    const { docTipo, docNro } = resolveRecipientDocument(options);
+    const queueKey = `${config.cuitEmpresa}:${config.ptoVta}:${cbteTipo}:${config.isProduction ? 'prod' : 'homo'}`;
 
-    const rawDocNro = cleanCuit(options?.docNro) || '0';
-    let docTipo = options?.docTipo ?? AFIP_DOC_TIPO.CONSUMIDOR_FINAL;
-    let docNro = rawDocNro;
-
-    if (!options?.docTipo && rawDocNro !== '0') {
-      docTipo =
-        rawDocNro.length === 11
-          ? AFIP_DOC_TIPO.CUIT
-          : AFIP_DOC_TIPO.DNI;
-    }
-    if (docTipo === AFIP_DOC_TIPO.CONSUMIDOR_FINAL) {
-      docNro = '0';
-    }
-
-    const queueKey = `${cuitEmpresa}:${ptoVta}:${cbteTipo}:${afip.isProduction ? 'prod' : 'homo'}`;
-
-    return this.enqueueBySequence(queueKey, async () => {
-      // Re-verificar idempotencia dentro de la cola por si otra llamada ya emitió el CAE
-      const freshSale = await this.db
-        .collection(COLLECTION_NAMES.SALES)
-        .findOne({ _id: new Types.ObjectId(saleId) });
+    return this.sequenceQueue.enqueue(queueKey, async () => {
+      const freshSale = await salesCol.findOne({ _id: saleObjectId });
       if (freshSale?.afipInvoice) {
         return freshSale.afipInvoice as SaleAfipInvoice;
       }
 
       const ticket = await this.wsaaService.getAccessTicket(afip, options?.companyId);
-      const isProduction = Boolean(afip.isProduction);
-
       const lastAuthorized = await this.wsfeService.getLastAuthorizedVoucher({
-        isProduction,
+        isProduction: config.isProduction,
         token: ticket.token,
         sign: ticket.sign,
-        cuit: cuitEmpresa,
-        puntoVenta: ptoVta,
+        cuit: config.cuitEmpresa,
+        puntoVenta: config.ptoVta,
         cbteTipo,
       });
 
-      const nextCbteNro = lastAuthorized + 1;
       const now = new Date();
-      const amounts = calculateAfipAmounts({
+      const caeResult = await this.wsfeService.requestCae(
+        buildRequestCaeParams({
+          config,
+          ticket,
+          sale,
+          cbteTipo,
+          docTipo,
+          docNro,
+          cbteNumero: lastAuthorized + 1,
+          condicionIva: options?.condicionIva,
+          now,
+        }),
+      );
+
+      const afipInvoice = buildSaleAfipInvoice({
+        cuitEmpresa: config.cuitEmpresa,
+        cbteTipo,
+        ptoVta: config.ptoVta,
+        docTipo,
+        docNro,
         totalCents: Number(sale.totalCents) || 0,
-        taxCents: Number(sale.taxCents) || 0,
-        cbteTipo,
-        items: Array.isArray(sale.items) ? sale.items : [],
+        caeResult,
+        emittedAt: now,
       });
 
-      const condicionIvaReceptorId = resolveCondicionIvaReceptorId({
-        cbteTipo,
-        docTipo,
-        condicionIva: options?.condicionIva,
-      });
-
-      const caeResult = await this.wsfeService.requestCae({
-        isProduction,
-        token: ticket.token,
-        sign: ticket.sign,
-        cuit: cuitEmpresa,
-        puntoVenta: ptoVta,
-        cbteTipo,
-        concepto: afip.defaultConcepto ?? 1,
-        docTipo,
-        docNro,
-        cbteNumero: nextCbteNro,
-        cbteFecha: now,
-        condicionIvaReceptorId,
-        ...amounts,
-      });
-
-      const qrUrl = generateAfipQrUrl({
-        cuit: cuitEmpresa,
-        cbteTipo,
-        ptoVta,
-        cbteNro: caeResult.cbteNumero,
-        importeCents: Number(sale.totalCents) || 0,
-        fecha: now,
-        docTipo,
-        docNro,
-        cae: caeResult.cae,
-      });
-
-      const afipInvoice: SaleAfipInvoice = {
-        cae: caeResult.cae,
-        caeVto: caeResult.caeVto,
-        cbteTipo,
-        puntoVenta: ptoVta,
-        cbteNumero: caeResult.cbteNumero,
-        docTipo,
-        docNro,
-        qrData: qrUrl,
-        emitidoAt: now,
-      };
-
-      await this.db.collection(COLLECTION_NAMES.SALES).updateOne(
-        { _id: new Types.ObjectId(saleId) },
-        {
-          $set: {
-            afipInvoice,
-            updatedAt: now,
-          },
-        },
+      await salesCol.updateOne(
+        { _id: saleObjectId },
+        { $set: { afipInvoice, updatedAt: now } },
       );
 
       this.logger.log(
-        `Factura Electrónica AFIP autorizada (${isProduction ? 'PROD' : 'HOMO'}): Cbte ${cbteTipo}-${ptoVta}-${caeResult.cbteNumero} | CAE: ${caeResult.cae}`,
+        `Factura Electrónica AFIP autorizada (${config.isProduction ? 'PROD' : 'HOMO'}): Cbte ${cbteTipo}-${config.ptoVta}-${caeResult.cbteNumero} | CAE: ${caeResult.cae}`,
       );
-
       return afipInvoice;
     });
   }

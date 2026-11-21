@@ -1,0 +1,90 @@
+import { Logger } from '@nestjs/common';
+import { Connection, Types } from 'mongoose';
+import { COLLECTION_NAMES } from '../../../database/json-schemas/constants';
+import { AfipSettings, SettingsService } from '../../master/services/settings.service';
+import { WsaaAccessTicket } from '../builders/afip-wsaa-cms.helper';
+
+const TA_SAFETY_MARGIN_MS = 5 * 60 * 1000; // Renovar 5 min antes de vencer
+
+/**
+ * Devuelve el Ticket de Acceso WSAA cacheado si aún tiene más de 5 minutos de vigencia.
+ */
+export function getCachedWsaaTicket(
+  afip: AfipSettings,
+  nowMs: number = Date.now(),
+): WsaaAccessTicket | null {
+  if (!afip.wsaaToken || !afip.wsaaSign || !afip.wsaaExpiresAt) {
+    return null;
+  }
+  const expMs = new Date(afip.wsaaExpiresAt).getTime();
+  if (Number.isNaN(expMs) || expMs - nowMs <= TA_SAFETY_MARGIN_MS) {
+    return null;
+  }
+  return {
+    token: afip.wsaaToken,
+    sign: afip.wsaaSign,
+    expiresAt: new Date(expMs),
+  };
+}
+
+/**
+ * Persiste el Ticket de Acceso WSAA (token, sign y expiración) en caché de MongoDB
+ * (en la empresa específica si tiene configuración AFIP propia y/o en GLOBAL_CONFIG).
+ */
+export async function persistWsaaTicket(params: {
+  connection?: Connection;
+  settingsService?: SettingsService;
+  logger: Logger;
+  ticket: WsaaAccessTicket;
+  companyId?: string | null;
+}): Promise<void> {
+  const { connection, settingsService, logger, ticket, companyId } = params;
+  const db = connection?.db;
+  if (!db) return;
+
+  const updateFields = {
+    'afip.wsaaToken': ticket.token,
+    'afip.wsaaSign': ticket.sign,
+    'afip.wsaaExpiresAt': ticket.expiresAt,
+  };
+
+  try {
+    let updatedCompany = false;
+    if (companyId && Types.ObjectId.isValid(companyId)) {
+      const companyObjectId = new Types.ObjectId(companyId);
+      const companyDoc = await db
+        .collection(COLLECTION_NAMES.COMPANIES)
+        .findOne({ _id: companyObjectId });
+      if (companyDoc?.afip) {
+        await db
+          .collection(COLLECTION_NAMES.COMPANIES)
+          .updateOne({ _id: companyObjectId }, { $set: updateFields });
+        updatedCompany = true;
+        if (companyDoc.isDefault) {
+          await db
+            .collection(COLLECTION_NAMES.SYSTEM_SETTINGS)
+            .updateOne({ key: 'GLOBAL_CONFIG' }, { $set: updateFields });
+        }
+      }
+    }
+
+    if (!updatedCompany) {
+      await db
+        .collection(COLLECTION_NAMES.SYSTEM_SETTINGS)
+        .updateOne({ key: 'GLOBAL_CONFIG' }, { $set: updateFields });
+    }
+
+    if (
+      settingsService &&
+      typeof settingsService.getSettings === 'function'
+    ) {
+      await settingsService.getSettings(true);
+    }
+  } catch (err) {
+    logger.warn(
+      `No se pudo persistir el Ticket WSAA en caché DB (continuando con el ticket en memoria): ${
+        err instanceof Error ? err.message : err
+      }`,
+    );
+  }
+}

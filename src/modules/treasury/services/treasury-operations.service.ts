@@ -1,9 +1,4 @@
-import {
-  BadRequestException,
-  ForbiddenException,
-  Injectable,
-  ServiceUnavailableException,
-} from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectConnection } from '@nestjs/mongoose';
 import { Connection, Types } from 'mongoose';
 import {
@@ -11,46 +6,22 @@ import {
   BranchName,
   UserRole,
 } from '../../../common/enums/role.enum';
+import { pesosToCents } from '../../../common/helpers/money.helper';
+import { getConnectedDb } from '../../../common/helpers/mongo.helper';
 import { COLLECTION_NAMES } from '../../../database/json-schemas/constants';
+import {
+  assertRegisterOwnership,
+  formatOperationDoc,
+  resolveTreasuryBranch,
+} from '../domain/treasury.formatters';
 import { CreateCashOperationDto } from '../dto/treasury.dto';
 
 @Injectable()
 export class TreasuryOperationsService {
   constructor(@InjectConnection() private readonly connection: Connection) {}
 
-  private get db() {
-    if (!this.connection.db) {
-      throw new ServiceUnavailableException('Base de datos no conectada');
-    }
-    return this.connection.db;
-  }
-
   formatOperation(doc: Record<string, unknown>) {
-    const amountCents = Number(doc.amountCents || 0);
-    const createdDate =
-      doc.createdAt instanceof Date
-        ? doc.createdAt
-        : new Date(String(doc.createdAt));
-
-    return {
-      id: String(doc._id),
-      _id: String(doc._id),
-      registerId: doc.registerId ? String(doc.registerId) : null,
-      userId: doc.userId ? String(doc.userId) : null,
-      userFullName: String(doc.userFullName || 'Operador'),
-      branch: String(doc.branch || BranchName.LOCALES),
-      type: doc.type as
-        | 'INGRESO_EXTRAORDINARIO'
-        | 'EGRESO_EXTRAORDINARIO'
-        | 'TRANSFERENCIA_CAJAS'
-        | 'GASTO',
-      category: doc.category ? String(doc.category) : undefined,
-      amountCents,
-      amount: Number((amountCents / 100).toFixed(2)),
-      detail: String(doc.detail || ''),
-      createdAt: createdDate.toLocaleString('es-AR'),
-      createdAtIso: createdDate.toISOString(),
-    };
+    return formatOperationDoc(doc);
   }
 
   /**
@@ -63,7 +34,9 @@ export class TreasuryOperationsService {
     branch?: string,
     limit = 50,
   ) {
+    const db = getConnectedDb(this.connection);
     const filter: Record<string, unknown> = {};
+
     if (user.role === UserRole.CASHIER) {
       filter.branch = user.branch || BranchName.LOCALES;
     } else if (branch && branch.trim()) {
@@ -74,7 +47,7 @@ export class TreasuryOperationsService {
       filter.userId = new Types.ObjectId(user.sub);
     }
 
-    const docs = await this.db
+    const docs = await db
       .collection(COLLECTION_NAMES.CASH_OPERATIONS)
       .find(filter)
       .sort({ createdAt: -1 })
@@ -82,7 +55,7 @@ export class TreasuryOperationsService {
       .toArray();
 
     return docs.map((d) =>
-      this.formatOperation(d as unknown as Record<string, unknown>),
+      formatOperationDoc(d as unknown as Record<string, unknown>),
     );
   }
 
@@ -90,16 +63,15 @@ export class TreasuryOperationsService {
    * Registra una operación de caja o gasto impactando exclusivamente la caja abierta del operador.
    */
   async createOperation(dto: CreateCashOperationDto, user: AuthenticatedUser) {
-    const branch =
-      user.role === UserRole.CASHIER
-        ? user.branch || BranchName.LOCALES
-        : (dto.branch || user.branch || BranchName.LOCALES).trim().toUpperCase();
-    const amountCents = Math.round(dto.amount * 100);
+    const db = getConnectedDb(this.connection);
+    const branch = resolveTreasuryBranch(user, dto.branch);
+    const amountCents = pesosToCents(dto.amount);
+
     if (amountCents <= 0) {
       throw new BadRequestException('El importe debe ser mayor a 0');
     }
 
-    const registersCol = this.db.collection(COLLECTION_NAMES.CASH_REGISTERS);
+    const registersCol = db.collection(COLLECTION_NAMES.CASH_REGISTERS);
     const userObjId = Types.ObjectId.isValid(user.sub)
       ? new Types.ObjectId(user.sub)
       : null;
@@ -110,26 +82,21 @@ export class TreasuryOperationsService {
         _id: new Types.ObjectId(dto.registerId),
         status: 'ABIERTA',
       });
-      if (
-        candidate &&
-        user.role === UserRole.CASHIER &&
-        candidate.userId &&
-        candidate.userId.toString() !== user.sub
-      ) {
-        throw new ForbiddenException(
+      if (candidate) {
+        assertRegisterOwnership(
+          candidate,
+          user,
           'No puedes registrar gastos u operaciones sobre la caja de otro vendedor.',
         );
       }
       openRegister = candidate;
     } else if (userObjId) {
-      // Buscar primero la caja abierta propia de este vendedor
       openRegister = await registersCol.findOne(
         { branch, userId: userObjId, status: 'ABIERTA' },
         { sort: { openedAt: -1 } },
       );
     }
 
-    // Fallback para ADMIN/MASTER si operan sobre una caja general de la sucursal
     if (!openRegister && user.role !== UserRole.CASHIER) {
       openRegister = await registersCol.findOne(
         { branch, status: 'ABIERTA' },
@@ -146,9 +113,8 @@ export class TreasuryOperationsService {
     }
 
     const now = new Date();
-    const opId = new Types.ObjectId();
     const opDoc = {
-      _id: opId,
+      _id: new Types.ObjectId(),
       registerId: openRegister._id,
       userId: userObjId,
       userFullName: user.fullName || 'Operador',
@@ -160,9 +126,7 @@ export class TreasuryOperationsService {
       createdAt: now,
     };
 
-    await this.db
-      .collection(COLLECTION_NAMES.CASH_OPERATIONS)
-      .insertOne(opDoc);
+    await db.collection(COLLECTION_NAMES.CASH_OPERATIONS).insertOne(opDoc);
 
     const deltaCents =
       dto.type === 'INGRESO_EXTRAORDINARIO' ? amountCents : -amountCents;
@@ -174,6 +138,6 @@ export class TreasuryOperationsService {
       },
     );
 
-    return this.formatOperation(opDoc);
+    return formatOperationDoc(opDoc);
   }
 }
