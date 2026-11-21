@@ -287,7 +287,7 @@ describe('Master Module (ApiKeysService & Security)', () => {
       );
     });
 
-    it('debe devolver estructura diagnóstica completa en testConnection', async () => {
+    it('debe devolver estructura diagnóstica completa en testConnection y reportar success=false cuando falla la red', async () => {
       const actor = {
         sub: new Types.ObjectId().toString(),
         email: 'master@justimobile.com',
@@ -295,14 +295,147 @@ describe('Master Module (ApiKeysService & Security)', () => {
         role: UserRole.MASTER,
       };
 
-      const result = await afipMasterService.testConnection(actor, {
+      const fetchSpy = jest
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValueOnce(new Error('network down'));
+
+      try {
+        const result = await afipMasterService.testConnection(actor, {
+          cuitOverride: '20301234563',
+        });
+
+        expect(result.success).toBe(false);
+        expect(result).toHaveProperty('environment');
+        expect(result.servers).toEqual({
+          appServer: 'UNREACHABLE',
+          dbServer: 'UNREACHABLE',
+          authServer: 'UNREACHABLE',
+        });
+        expect(result.diagnostics?.cuitValid).toBe(true);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('debe reportar success=true cuando AfipWsfeService responde todos los servidores OK', async () => {
+      const actor = {
+        sub: new Types.ObjectId().toString(),
+        email: 'master@justimobile.com',
+        fullName: 'Master User',
+        role: UserRole.MASTER,
+      };
+
+      const mockWsfe = {
+        checkDummy: jest.fn().mockResolvedValue({
+          appServer: 'OK',
+          dbServer: 'OK',
+          authServer: 'OK',
+          latencyMs: 120,
+          isAllOk: true,
+        }),
+      };
+
+      const service = new AfipMasterService(
+        { db: { collection: jest.fn() } } as any,
+        mockSettingsService,
+        mockAuditService,
+        mockWsfe as any,
+      );
+
+      const result = await service.testConnection(actor, {
         cuitOverride: '20301234563',
+        isProductionOverride: false,
       });
 
-      expect(result).toHaveProperty('success');
-      expect(result).toHaveProperty('environment');
-      expect(result).toHaveProperty('servers');
-      expect(result.diagnostics?.cuitValid).toBe(true);
+      expect(mockWsfe.checkDummy).toHaveBeenCalledWith(false, 15000);
+      expect(result.success).toBe(true);
+      expect(result.servers).toEqual({
+        appServer: 'OK',
+        dbServer: 'OK',
+        authServer: 'OK',
+      });
+    });
+
+    it('debe preservar el certificado real si el cliente envía el texto de preview al guardar', async () => {
+      const actor = {
+        sub: new Types.ObjectId().toString(),
+        email: 'master@justimobile.com',
+        fullName: 'Master User',
+        role: UserRole.MASTER,
+      };
+
+      const mockSettingsCol = {
+        updateOne: jest.fn().mockResolvedValue({ acknowledged: true }),
+      };
+      const service = new AfipMasterService(
+        { db: { collection: jest.fn().mockReturnValue(mockSettingsCol) } } as any,
+        mockSettingsService,
+        mockAuditService,
+      );
+
+      await service.updateSettings(
+        {
+          isEnabled: true,
+          cuit: '20301234563',
+          cert: 'Certificado X.509 (3 líneas) - [Válido]',
+        },
+        actor,
+      );
+
+      expect(mockSettingsCol.updateOne).toHaveBeenCalledWith(
+        { key: 'GLOBAL_CONFIG' },
+        expect.objectContaining({
+          $set: expect.objectContaining({
+            afip: expect.objectContaining({
+              cert: '-----BEGIN CERTIFICATE-----\nMIIB...\n-----END CERTIFICATE-----',
+            }),
+          }),
+        }),
+        { upsert: true },
+      );
+    });
+  });
+
+  describe('Caché de SettingsService', () => {
+    it('debe conservar mercadoPago y afip en caché cuando se actualiza GLOBAL_CONFIG', async () => {
+      SettingsService.resetCacheForTesting();
+      const existingDoc = {
+        key: 'GLOBAL_CONFIG',
+        businessName: 'JustiMobile',
+        receiptFooterText: 'Gracias',
+        maxCrmDiscountPercentage: 50,
+        defaultTaxRateBasisPoints: 2100,
+        maintenanceMode: { posPaused: false, crmPaused: false, reason: null },
+        mercadoPago: { isEnabled: true, isSandbox: true, accessToken: 'TEST-123' },
+        afip: { isEnabled: true, isProduction: false, cuit: '20301234563' },
+      };
+
+      const mockCol = {
+        findOne: jest.fn().mockResolvedValue(existingDoc),
+        updateOne: jest.fn().mockResolvedValue({ acknowledged: true }),
+      };
+      const settingsService = new SettingsService(
+        { db: { collection: jest.fn().mockReturnValue(mockCol) } } as any,
+        mockAuditService,
+      );
+
+      const updated = await settingsService.updateSettings(
+        { businessName: 'JustiMobile Editado' },
+        {
+          sub: new Types.ObjectId().toString(),
+          email: 'master@justimobile.com',
+          fullName: 'Master',
+          role: UserRole.MASTER,
+        },
+      );
+
+      expect(updated.mercadoPago).toEqual(existingDoc.mercadoPago);
+      expect(updated.afip).toEqual(existingDoc.afip);
+
+      const cached = await settingsService.getSettings(false);
+      expect(cached.mercadoPago).toEqual(existingDoc.mercadoPago);
+      expect(cached.afip).toEqual(existingDoc.afip);
+      SettingsService.resetCacheForTesting();
     });
   });
 });

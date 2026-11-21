@@ -25,6 +25,16 @@ export const PreviewSaleSchema = z.object({
 
 export class PreviewSaleDto extends createZodDto(PreviewSaleSchema) {}
 
+export const FiscalInvoiceOptionsSchema = z.object({
+  emitAfip: z.boolean().optional(),
+  cbteTipoOverride: z.number().int().min(1).max(99).optional(),
+  docTipo: z.number().int().min(1).max(99).optional(),
+  docNro: z.string().trim().max(20).optional(),
+  condicionIva: z.string().trim().max(60).optional(),
+});
+
+export class EmitSaleAfipDto extends createZodDto(FiscalInvoiceOptionsSchema) {}
+
 export const CreateSaleSchema = PreviewSaleSchema.extend({
   idempotencyKey: z
     .string()
@@ -34,6 +44,7 @@ export const CreateSaleSchema = PreviewSaleSchema.extend({
     .array(SalePaymentInputSchema)
     .min(1, 'Se requiere al menos un método de pago'),
   deviceTimestamp: z.string().datetime().optional(),
+  fiscal: FiscalInvoiceOptionsSchema.optional(),
 });
 
 export class CreateSaleDto extends createZodDto(CreateSaleSchema) {}

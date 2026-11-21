@@ -168,6 +168,8 @@ export class SettingsService {
     const newSettings: GlobalSystemSettings = {
       key: 'GLOBAL_CONFIG',
       ...updatedPayload,
+      mercadoPago: current.mercadoPago ?? null,
+      afip: current.afip ?? null,
       lastKillSwitchAt: current.lastKillSwitchAt ?? null,
     };
 
@@ -183,6 +185,26 @@ export class SettingsService {
     });
 
     return newSettings;
+  }
+
+  /**
+   * Resuelve la configuración de integración ('afip' o 'mercadoPago') para una empresa
+   * específica y, si no tiene override propio, hace fallback a GLOBAL_CONFIG.
+   */
+  async resolveIntegrationSettings<K extends 'afip' | 'mercadoPago'>(
+    key: K,
+    companyId?: string | null,
+  ): Promise<NonNullable<GlobalSystemSettings[K]> | null> {
+    if (companyId && Types.ObjectId.isValid(companyId) && this.connection?.db) {
+      const company = await this.db
+        .collection(COLLECTION_NAMES.COMPANIES)
+        .findOne({ _id: new Types.ObjectId(companyId) });
+      if (company?.[key]) {
+        return company[key] as NonNullable<GlobalSystemSettings[K]>;
+      }
+    }
+    const globalSettings = await this.getSettings();
+    return (globalSettings[key] ?? null) as NonNullable<GlobalSystemSettings[K]> | null;
   }
 
   async revokeAllMobileSessions(actor: AuthenticatedUser) {

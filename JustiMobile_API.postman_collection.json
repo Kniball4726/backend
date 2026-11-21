@@ -6,6 +6,7 @@
   },
   "variable": [
     { "key": "baseUrl", "value": "https://justimobileapi.onrender.com/api/v1" },
+    { "key": "masterPassword", "value": "", "description": "Completar localmente en Postman; no guardar en el repositorio" },
     { "key": "accessToken", "value": "" },
     { "key": "refreshToken", "value": "" },
     { "key": "userId", "value": "" },
@@ -57,7 +58,7 @@
             "header": [{ "key": "Content-Type", "value": "application/json" }],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"email\": \"glrd4726ml@gmail.com\",\n  \"password\": \"caracas17130989\"\n}"
+              "raw": "{\n  \"email\": \"glrd4726ml@gmail.com\",\n  \"password\": \"{{masterPassword}}\"\n}"
             },
             "url": "{{baseUrl}}/auth/login"
           }

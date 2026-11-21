@@ -52,13 +52,16 @@ export interface TestAfipConnectionResult {
 @Injectable()
 export class AfipMasterService {
   private readonly logger = new Logger(AfipMasterService.name);
+  private readonly wsfeService: AfipWsfeService;
 
   constructor(
     @InjectConnection() private readonly connection: Connection,
     private readonly settingsService: SettingsService,
     private readonly auditService: AuditService,
-    @Optional() private readonly afipWsfeService?: AfipWsfeService,
-  ) {}
+    @Optional() afipWsfeService?: AfipWsfeService,
+  ) {
+    this.wsfeService = afipWsfeService ?? new AfipWsfeService();
+  }
 
   private get db() {
     if (!this.connection.db) {
@@ -148,6 +151,9 @@ export class AfipMasterService {
   }
 
   async getRawSettings(companyId?: string): Promise<AfipSettings | null> {
+    if (typeof this.settingsService.resolveIntegrationSettings === 'function') {
+      return this.settingsService.resolveIntegrationSettings('afip', companyId);
+    }
     if (companyId && Types.ObjectId.isValid(companyId)) {
       const targetCompany: any = await this.db
         .collection(COLLECTION_NAMES.COMPANIES)
@@ -201,26 +207,40 @@ export class AfipMasterService {
       }
     }
 
-    // Preservar certificado si no fue alterado
+    // Preservar certificado si no fue alterado o viene con el texto de preview del panel
     let resolvedCert = existingAfip?.cert || null;
     if (dto.cert !== undefined) {
       if (dto.cert === null || dto.cert.trim() === '') {
         resolvedCert = null;
-      } else {
+      } else if (
+        !dto.cert.includes('Certificado X.509') &&
+        !dto.cert.includes('configurado en servidor')
+      ) {
         resolvedCert = dto.cert.trim();
       }
     }
 
+    const nextIsProduction = dto.isProduction ?? existingAfip?.isProduction ?? false;
+    const nextCuit = cleanCuit ?? existingAfip?.cuit ?? targetCompany?.cuit ?? null;
+    const credentialsChanged =
+      nextIsProduction !== Boolean(existingAfip?.isProduction) ||
+      nextCuit !== (existingAfip?.cuit ?? null) ||
+      resolvedCert !== (existingAfip?.cert ?? null) ||
+      resolvedPrivateKey !== (existingAfip?.privateKey ?? null);
+
     const newAfip: AfipSettings = {
       isEnabled: dto.isEnabled ?? existingAfip?.isEnabled ?? false,
-      isProduction: dto.isProduction ?? existingAfip?.isProduction ?? false,
-      cuit: cleanCuit ?? existingAfip?.cuit ?? targetCompany?.cuit ?? null,
+      isProduction: nextIsProduction,
+      cuit: nextCuit,
       puntoVenta:
         dto.puntoVenta !== undefined
           ? dto.puntoVenta
           : existingAfip?.puntoVenta ?? 1,
       cert: resolvedCert,
       privateKey: resolvedPrivateKey,
+      wsaaToken: credentialsChanged ? null : existingAfip?.wsaaToken ?? null,
+      wsaaSign: credentialsChanged ? null : existingAfip?.wsaaSign ?? null,
+      wsaaExpiresAt: credentialsChanged ? null : existingAfip?.wsaaExpiresAt ?? null,
       defaultConcepto: dto.defaultConcepto ?? existingAfip?.defaultConcepto ?? 1,
       defaultCbteTipo: dto.defaultCbteTipo ?? existingAfip?.defaultCbteTipo ?? 6,
       updatedAt: now,
@@ -304,111 +324,52 @@ export class AfipMasterService {
 
     const envName = isProduction ? 'Producción' : 'Homologación (Testing)';
 
-    // Mensaje SOAP 1.1 para método FEDummy oficial de AFIP WSFEv1
-    const soapEnvelope = `<?xml version="1.0" encoding="utf-8"?>
-<soap:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
-  <soap:Body>
-    <FEDummy xmlns="http://ar.gov.afip.dif.FEV1/" />
-  </soap:Body>
-</soap:Envelope>`;
-
     const startTime = Date.now();
     try {
-      if (this.afipWsfeService) {
-        const dummyResult = await this.afipWsfeService.checkDummy(isProduction, 6000);
-        return {
-          success: dummyResult.isAllOk,
-          message: dummyResult.isAllOk
-            ? `Conexión exitosa con AFIP / ARCA (${envName}) en ${dummyResult.latencyMs}ms. Todos los servidores operativos.`
-            : `AFIP respondió pero con advertencias en servidores: AppServer=${dummyResult.appServer}, DbServer=${dummyResult.dbServer}, AuthServer=${dummyResult.authServer}.`,
-          environment: envName,
-          cuit: cleanCuit || null,
-          servers: {
-            appServer: dummyResult.appServer,
-            dbServer: dummyResult.dbServer,
-            authServer: dummyResult.authServer,
-          },
-          diagnostics: {
-            cuitValid,
-            hasCert: Boolean(raw?.cert),
-            hasPrivateKey: Boolean(raw?.privateKey),
-            latencyMs: dummyResult.latencyMs,
-          },
-        };
-      }
+      const dummyResult = await this.wsfeService.checkDummy(isProduction, 15000);
+      const failureDetail = dummyResult.errorDetail
+        ? ` Detalle: ${dummyResult.errorDetail}.`
+        : '';
 
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 6000);
-      try {
-        const res = await fetch(wsUrl, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'text/xml; charset=utf-8',
-            SOAPAction: 'http://ar.gov.afip.dif.FEV1/FEDummy',
-            'User-Agent': 'JustiMobile-POS-AFIP/1.0',
-          },
-          body: soapEnvelope,
-          signal: controller.signal,
-        });
-
-        const latencyMs = Date.now() - startTime;
-        const xmlText = await res.text();
-
-        // Parsear respuesta FEDummyResult
-        const appMatch = xmlText.match(/<AppServer>(.*?)<\/AppServer>/i);
-        const dbMatch = xmlText.match(/<DbServer>(.*?)<\/DbServer>/i);
-        const authMatch = xmlText.match(/<AuthServer>(.*?)<\/AuthServer>/i);
-
-        const appServer = appMatch ? appMatch[1] : 'OK';
-        const dbServer = dbMatch ? dbMatch[1] : 'OK';
-        const authServer = authMatch ? authMatch[1] : 'OK';
-
-        const isAllOk =
-          appServer === 'OK' && dbServer === 'OK' && authServer === 'OK';
-
-        return {
-          success: isAllOk,
-          message: isAllOk
-            ? `Conexión exitosa con AFIP / ARCA (${envName}) en ${latencyMs}ms. Todos los servidores operativos.`
-            : `AFIP respondió pero con advertencias en servidores: AppServer=${appServer}, DbServer=${dbServer}, AuthServer=${authServer}.`,
-          environment: envName,
-          cuit: cleanCuit || null,
-          servers: {
-            appServer,
-            dbServer,
-            authServer,
-          },
-          diagnostics: {
-            cuitValid,
-            hasCert: Boolean(raw?.cert),
-            hasPrivateKey: Boolean(raw?.privateKey),
-            latencyMs,
-          },
-        };
-      } finally {
-        clearTimeout(timeoutId);
-      }
-    } catch (err: unknown) {
-      const latencyMs = Date.now() - startTime;
-      const isAbort = (err as Error)?.name === 'AbortError';
-
-      this.logger.warn(
-        `Prueba de conexión AFIP a ${wsUrl} finalizó con estado: ${(err as Error)?.message}`,
-      );
-
-      // Si el servidor de AFIP no responde directamente desde la red local o sandbox,
-      // informamos el diagnóstico estructural de credenciales.
       return {
-        success: cuitValid,
-        message: cuitValid
-          ? `Diagnóstico AFIP (${envName}): CUIT válido y estructura de conexión preparada. El servidor remoto de AFIP se encuentra en estado de espera (${isAbort ? 'Timeout de respuesta' : 'Sin enlace externo directo'}).`
-          : `Diagnóstico AFIP (${envName}): El CUIT ingresado no es válido o está incompleto. Verifique los 11 dígitos.`,
+        success: dummyResult.isAllOk,
+        message: dummyResult.isAllOk
+          ? `Conexión exitosa con AFIP / ARCA (${envName}) en ${dummyResult.latencyMs}ms. Todos los servidores operativos.`
+          : `AFIP (${envName}) respondió con error o estado incompleto: AppServer=${dummyResult.appServer}, DbServer=${dummyResult.dbServer}, AuthServer=${dummyResult.authServer}.${failureDetail}`,
         environment: envName,
         cuit: cleanCuit || null,
         servers: {
-          appServer: cuitValid ? 'SIMULATED_OK' : 'ERROR',
-          dbServer: cuitValid ? 'SIMULATED_OK' : 'ERROR',
-          authServer: cuitValid ? 'SIMULATED_OK' : 'ERROR',
+          appServer: dummyResult.appServer,
+          dbServer: dummyResult.dbServer,
+          authServer: dummyResult.authServer,
+        },
+        diagnostics: {
+          cuitValid,
+          hasCert: Boolean(raw?.cert),
+          hasPrivateKey: Boolean(raw?.privateKey),
+          latencyMs: dummyResult.latencyMs,
+        },
+      };
+    } catch (err: unknown) {
+      const latencyMs = Date.now() - startTime;
+      const isAbort = (err as Error)?.name === 'AbortError';
+      const errMsg = err instanceof Error ? err.message : 'Error de red';
+
+      this.logger.warn(
+        `Prueba de conexión AFIP a ${wsUrl} finalizó con estado: ${errMsg}`,
+      );
+
+      return {
+        success: false,
+        message: cuitValid
+          ? `No se pudo conectar con AFIP / ARCA (${envName}): ${isAbort ? 'Timeout de respuesta (>15s)' : errMsg}. El CUIT ingresado es válido.`
+          : `No se pudo conectar con AFIP / ARCA (${envName}): ${isAbort ? 'Timeout de respuesta (>15s)' : errMsg}. Además, el CUIT ingresado no es válido o está incompleto.`,
+        environment: envName,
+        cuit: cleanCuit || null,
+        servers: {
+          appServer: cuitValid ? 'UNREACHABLE' : 'ERROR',
+          dbServer: cuitValid ? 'UNREACHABLE' : 'ERROR',
+          authServer: cuitValid ? 'UNREACHABLE' : 'ERROR',
         },
         diagnostics: {
           cuitValid,

@@ -1,13 +1,17 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
   Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Connection, Model, Types } from 'mongoose';
+import { AuthenticatedUser, UserRole } from '../../../common/enums/role.enum';
 import { COLLECTION_NAMES } from '../../../database/json-schemas/constants';
+import { AfipInvoiceService } from '../../afip/services/afip-invoice.service';
 import {
   Product,
   ProductDocument,
@@ -28,6 +32,8 @@ import { Sale, SaleDocument } from '../schemas/sale.schema';
 
 @Injectable()
 export class SalesTransactionService {
+  private readonly logger = new Logger(SalesTransactionService.name);
+
   constructor(
     @InjectConnection() private readonly connection: Connection,
     @InjectModel(Sale.name) private readonly saleModel: Model<SaleDocument>,
@@ -38,6 +44,7 @@ export class SalesTransactionService {
     private readonly crmService: CrmService,
     @Optional() private readonly masterService?: MasterService,
     @Optional() private readonly treasuryService?: TreasuryService,
+    @Optional() private readonly afipInvoiceService?: AfipInvoiceService,
   ) {}
 
   /**
@@ -48,6 +55,7 @@ export class SalesTransactionService {
     cashierId: string,
     headerIdempotencyKey?: string,
     assignedBranch = 'LOCALES',
+    companyId?: string | null,
   ) {
     const idempotencyKey = (
       headerIdempotencyKey ||
@@ -96,7 +104,7 @@ export class SalesTransactionService {
 
     const session = await this.connection.startSession();
     try {
-      let createdSaleDoc: Record<string, unknown> | null = null;
+      const saleHolder: { doc: Record<string, unknown> | null } = { doc: null };
 
       await session.withTransaction(async () => {
         const insideExisting = await this.saleModel
@@ -104,7 +112,7 @@ export class SalesTransactionService {
           .session(session)
           .lean();
         if (insideExisting) {
-          createdSaleDoc = insideExisting as unknown as Record<string, unknown>;
+          saleHolder.doc = insideExisting as unknown as Record<string, unknown>;
           return;
         }
 
@@ -341,11 +349,47 @@ export class SalesTransactionService {
           session,
         );
 
-        createdSaleDoc = {
+        saleHolder.doc = {
           ...createdSale.toObject(),
           changeDueCents: totalPaidCents - totalCents,
         };
       });
+
+      const createdSaleDoc = saleHolder.doc;
+      let afipError: string | null = null;
+      if (
+        createdSaleDoc &&
+        this.afipInvoiceService &&
+        dto.fiscal?.emitAfip !== false
+      ) {
+        try {
+          const afipEnabled = await this.afipInvoiceService.isAfipEnabled(companyId);
+          if (afipEnabled) {
+            const saleIdStr = String(createdSaleDoc._id);
+            const afipInvoice = await this.afipInvoiceService.emitElectronicInvoiceForSale(
+              saleIdStr,
+              {
+                companyId,
+                cbteTipoOverride: dto.fiscal?.cbteTipoOverride,
+                docTipo: dto.fiscal?.docTipo,
+                docNro: dto.fiscal?.docNro,
+                condicionIva: dto.fiscal?.condicionIva,
+              },
+            );
+            if (afipInvoice) {
+              createdSaleDoc.afipInvoice = afipInvoice;
+            }
+          }
+        } catch (err: unknown) {
+          afipError =
+            err instanceof Error
+              ? err.message
+              : 'Error inesperado al emitir factura electrónica AFIP.';
+          this.logger.error(
+            `Venta ${String(createdSaleDoc.receiptNumber || createdSaleDoc._id)} guardada, pero falló AFIP: ${afipError}`,
+          );
+        }
+      }
 
       if (createdSaleDoc) {
         void this.masterService?.dispatchWebhookEvent(
@@ -357,10 +401,60 @@ export class SalesTransactionService {
       return {
         idempotentReplay: false,
         sale: createdSaleDoc,
+        ...(afipError ? { afipError } : {}),
       };
     } finally {
       await session.endSession();
     }
+  }
+
+  /**
+   * Emite (o reintenta emitir de forma idempotente) la factura electrónica AFIP
+   * para una venta ya registrada en el POS.
+   */
+  async emitAfipInvoiceForSale(
+    saleId: string,
+    actor: AuthenticatedUser,
+    options?: {
+      cbteTipoOverride?: number;
+      docTipo?: number;
+      docNro?: string;
+      condicionIva?: string;
+    },
+  ) {
+    if (!this.afipInvoiceService) {
+      throw new ServiceUnavailableException(
+        'Servicio de facturación AFIP no inicializado.',
+      );
+    }
+    if (!Types.ObjectId.isValid(saleId)) {
+      throw new BadRequestException('ID de venta inválido');
+    }
+
+    const sale = await this.saleModel
+      .findOne({ _id: new Types.ObjectId(saleId) })
+      .lean();
+    if (!sale) {
+      throw new NotFoundException('Venta no encontrada');
+    }
+    if (
+      actor.role === UserRole.CASHIER &&
+      sale.cashierId.toString() !== actor.sub
+    ) {
+      throw new ForbiddenException(
+        'Solo puedes emitir comprobantes fiscales sobre tus propias ventas.',
+      );
+    }
+    if (sale.status === 'CANCELLED') {
+      throw new BadRequestException(
+        'No se puede emitir factura fiscal sobre una venta anulada.',
+      );
+    }
+
+    return this.afipInvoiceService.emitElectronicInvoiceForSale(saleId, {
+      ...options,
+      companyId: actor.companyId ?? null,
+    });
   }
 
   /**

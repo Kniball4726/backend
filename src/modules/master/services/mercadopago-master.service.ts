@@ -109,6 +109,9 @@ export class MercadoPagoMasterService {
   }
 
   async getRawSettings(companyId?: string): Promise<MercadoPagoSettings | null> {
+    if (typeof this.settingsService.resolveIntegrationSettings === 'function') {
+      return this.settingsService.resolveIntegrationSettings('mercadoPago', companyId);
+    }
     if (companyId && Types.ObjectId.isValid(companyId)) {
       const targetCompany: any = await this.db
         .collection(COLLECTION_NAMES.COMPANIES)
@@ -253,12 +256,15 @@ export class MercadoPagoMasterService {
       );
     }
 
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 12_000);
     try {
       const res = await fetch('https://api.mercadopago.com/users/me', {
         headers: {
           Authorization: `Bearer ${token}`,
           'User-Agent': 'JustiMobile-POS-Master/1.0',
         },
+        signal: controller.signal,
       });
 
       const data = await res.json().catch(() => null);
@@ -294,11 +300,17 @@ export class MercadoPagoMasterService {
       };
     } catch (err: unknown) {
       if (err instanceof BadRequestException) throw err;
-      const msg =
-        err instanceof Error ? err.message : 'Fallo de conexión de red';
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      const msg = isAbort
+        ? 'Tiempo de espera agotado (>12s) al conectar con Mercado Pago'
+        : err instanceof Error
+          ? err.message
+          : 'Fallo de conexión de red';
       throw new BadRequestException(
         `No fue posible comunicarse con la API de Mercado Pago: ${msg}`,
       );
+    } finally {
+      clearTimeout(timeoutId);
     }
   }
 }

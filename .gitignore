@@ -30,3 +30,12 @@ Thumbs.db
 !.vscode/extensions.json
 *.swp
 *.swo
+
+# 7. Certificados y claves privadas AFIP / ARCA (¡Nunca subir a GitHub!)
+certs/
+*.key
+*.pem
+*.crt
+*.csr
+*.pfx
+*.p12

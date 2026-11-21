@@ -489,4 +489,158 @@ describe('POS + CRM (DB-First & Mobile-First Architecture)', () => {
       expect(bi.crmInsights.totalCrmDiscountPesos).toBe(500);
     });
   });
+
+  describe('Integración AFIP en SalesTransactionService', () => {
+    const buildTransactionMocks = () => {
+      const productId = new Types.ObjectId();
+      const saleId = new Types.ObjectId();
+      const cashierId = new Types.ObjectId();
+      const session = {
+        withTransaction: jest.fn(async (fn: () => Promise<void>) => fn()),
+        endSession: jest.fn().mockResolvedValue(undefined),
+      };
+      const mockConnection = {
+        startSession: jest.fn().mockResolvedValue(session),
+      };
+      const mockSaleModel = {
+        findOne: jest.fn().mockReturnValue({
+          lean: jest.fn().mockResolvedValue(null),
+          session: jest.fn().mockReturnValue({
+            lean: jest.fn().mockResolvedValue(null),
+          }),
+        }),
+        create: jest.fn().mockResolvedValue([
+          {
+            toObject: () => ({
+              _id: saleId,
+              receiptNumber: 'POS-20261120-ABCDEF',
+              totalCents: 10000,
+            }),
+          },
+        ]),
+      };
+      const mockProductModel = {
+        find: jest.fn().mockReturnValue({
+          session: jest.fn().mockReturnValue({
+            exec: jest.fn().mockResolvedValue([
+              {
+                _id: productId,
+                sku: 'WHEY-1',
+                name: 'Whey 1kg',
+                priceCents: 10000,
+                taxRateBasisPoints: 0,
+                trackInventory: false,
+                isActive: true,
+              },
+            ]),
+          }),
+        }),
+      };
+      return { productId, saleId, cashierId, mockConnection, mockSaleModel, mockProductModel };
+    };
+
+    it('debe emitir la factura electrónica AFIP fuera de la transacción cuando AFIP está habilitado', async () => {
+      const { productId, saleId, cashierId, mockConnection, mockSaleModel, mockProductModel } =
+        buildTransactionMocks();
+
+      const fakeInvoice = {
+        cae: '76450111222333',
+        caeVto: '20261130',
+        cbteTipo: 6,
+        puntoVenta: 1,
+        cbteNumero: 12,
+        docTipo: 99,
+        docNro: '0',
+        qrData: 'https://www.afip.gob.ar/fe/qr/?p=abc',
+      };
+      const mockAfip = {
+        isAfipEnabled: jest.fn().mockResolvedValue(true),
+        emitElectronicInvoiceForSale: jest.fn().mockResolvedValue(fakeInvoice),
+      };
+
+      const salesService = new SalesService(
+        mockConnection as never,
+        mockSaleModel as never,
+        mockProductModel as never,
+        { insertMany: jest.fn() } as never,
+        {} as never,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        mockAfip as never,
+      );
+
+      const companyId = new Types.ObjectId().toString();
+      const res = await salesService.createSale(
+        {
+          items: [{ productId: productId.toString(), quantity: 1 }],
+          applyCustomerDiscount: false,
+          payments: [{ method: 'CASH', amountCents: 10000, reference: null }],
+          fiscal: { cbteTipoOverride: 6 },
+        },
+        cashierId.toString(),
+        'idem-afip-ok-1',
+        'LOCALES',
+        companyId,
+      );
+
+      expect(mockAfip.isAfipEnabled).toHaveBeenCalledWith(companyId);
+      expect(mockAfip.emitElectronicInvoiceForSale).toHaveBeenCalledWith(
+        saleId.toString(),
+        expect.objectContaining({
+          companyId,
+          cbteTipoOverride: 6,
+        }),
+      );
+      expect((res.sale as any).afipInvoice).toEqual(fakeInvoice);
+      expect((res as any).afipError).toBeUndefined();
+    });
+
+    it('debe conservar la venta registrada y devolver afipError si AFIP rechaza o cae', async () => {
+      const { productId, cashierId, mockConnection, mockSaleModel, mockProductModel } =
+        buildTransactionMocks();
+
+      const mockAfip = {
+        isAfipEnabled: jest.fn().mockResolvedValue(true),
+        emitElectronicInvoiceForSale: jest
+          .fn()
+          .mockRejectedValue(new Error('AFIP WSAA timeout')),
+      };
+
+      const salesService = new SalesService(
+        mockConnection as never,
+        mockSaleModel as never,
+        mockProductModel as never,
+        { insertMany: jest.fn() } as never,
+        {} as never,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        mockAfip as never,
+      );
+
+      const res = await salesService.createSale(
+        {
+          items: [{ productId: productId.toString(), quantity: 1 }],
+          applyCustomerDiscount: false,
+          payments: [{ method: 'CASH', amountCents: 10000, reference: null }],
+        },
+        cashierId.toString(),
+        'idem-afip-err-1',
+        'LOCALES',
+      );
+
+      expect(res.idempotentReplay).toBe(false);
+      expect(res.sale).toBeDefined();
+      expect((res as any).afipError).toContain('AFIP WSAA timeout');
+    });
+  });
 });

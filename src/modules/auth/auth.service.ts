@@ -102,12 +102,15 @@ export class AuthService {
     }
 
     const branch = user.branch || BranchName.LOCALES;
+    const companyId = user.companyId ? user.companyId.toString() : null;
     const payload: AuthenticatedUser = {
       sub: user._id.toString(),
       email: user.email,
       fullName: user.fullName,
       role: user.role,
       branch,
+      companyId,
+      companyName: user.companyName ?? null,
     };
 
     const tokens = await this.issueTokens(payload);
@@ -143,6 +146,8 @@ export class AuthService {
       fullName: user.fullName,
       role: user.role,
       branch: user.branch || BranchName.LOCALES,
+      companyId: user.companyId ? user.companyId.toString() : null,
+      companyName: user.companyName ?? null,
     };
 
     const tokens = await this.issueTokens(payload);

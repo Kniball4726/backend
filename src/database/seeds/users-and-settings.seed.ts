@@ -1,7 +1,94 @@
 import { Logger } from '@nestjs/common';
 import * as bcrypt from 'bcryptjs';
+import { randomBytes } from 'crypto';
 import { Db, ObjectId } from 'mongodb';
 import { COLLECTION_NAMES } from '../json-schemas/constants';
+
+interface SeedUserDef {
+  email: string;
+  fullName: string;
+  role: 'MASTER' | 'ADMIN' | 'CRM' | 'CASHIER';
+  /** Variable de entorno con la contraseña (nunca se escribe en el código). */
+  passwordEnv: string;
+}
+
+const SEED_USERS: SeedUserDef[] = [
+  {
+    email: 'glrd4726ml@gmail.com',
+    fullName: 'Master System Owner',
+    role: 'MASTER',
+    passwordEnv: 'SEED_MASTER_PASSWORD',
+  },
+  {
+    email: 'admin@justimobile.com',
+    fullName: 'Administrador General',
+    role: 'ADMIN',
+    passwordEnv: 'SEED_ADMIN_PASSWORD',
+  },
+  {
+    email: 'gregory@justimobile.com',
+    fullName: 'Gregory (CRM)',
+    role: 'CRM',
+    passwordEnv: 'SEED_CRM_PASSWORD',
+  },
+  {
+    email: 'daniel@justimobile.com',
+    fullName: 'Daniel (Cajero)',
+    role: 'CASHIER',
+    passwordEnv: 'SEED_CASHIER_PASSWORD',
+  },
+];
+
+/**
+ * Crea o actualiza un usuario semilla.
+ * - Si `passwordEnv` está definida: la contraseña se (re)aplica en cada ejecución.
+ * - Si no está definida: no se toca la contraseña de usuarios existentes; a un usuario
+ *   nuevo se le asigna una contraseña temporal aleatoria que se informa UNA sola vez en el log.
+ */
+async function upsertSeedUser(
+  usersCol: ReturnType<Db['collection']>,
+  def: SeedUserDef,
+  now: Date,
+  logger: Logger,
+): Promise<void> {
+  const configured = process.env[def.passwordEnv]?.trim();
+  const plain = configured || randomBytes(12).toString('base64url');
+  const passwordHash = await bcrypt.hash(plain, 10);
+
+  // Igual que antes: solo el MASTER fuerza rol/estado en cada ejecución;
+  // el resto únicamente en el alta (no se reactivan usuarios desactivados).
+  const isMaster = def.role === 'MASTER';
+  const set: Record<string, unknown> = {
+    branch: 'LOCALES',
+    updatedAt: now,
+    ...(isMaster ? { role: def.role, isActive: true } : {}),
+  };
+  const setOnInsert: Record<string, unknown> = {
+    _id: new ObjectId(),
+    email: def.email,
+    fullName: def.fullName,
+    refreshTokenHash: null,
+    createdAt: now,
+    ...(isMaster ? {} : { role: def.role, isActive: true }),
+  };
+  if (configured) {
+    set.passwordHash = passwordHash;
+  } else {
+    setOnInsert.passwordHash = passwordHash;
+  }
+
+  const result = await usersCol.updateOne(
+    { email: def.email },
+    { $setOnInsert: setOnInsert, $set: set },
+    { upsert: true },
+  );
+
+  if (result.upsertedCount > 0 && !configured) {
+    logger.warn(
+      `[Seed] ${def.role} ${def.email} creado con contraseña TEMPORAL (cámbiala o define ${def.passwordEnv}): ${plain}`,
+    );
+  }
+}
 
 export async function seedUsersAndMasterSettings(
   db: Db,
@@ -10,96 +97,13 @@ export async function seedUsersAndMasterSettings(
   const now = new Date();
   const usersCol = db.collection(COLLECTION_NAMES.USERS);
 
-  const [
-    masterPasswordHash,
-    adminPasswordHash,
-    crmPasswordHash,
-    cashierPasswordHash,
-  ] = await Promise.all([
-    bcrypt.hash('caracas17130989', 10),
-    bcrypt.hash('Admin123!', 10),
-    bcrypt.hash('Crm123!', 10),
-    bcrypt.hash('Caja123!', 10),
-  ]);
-
   await usersCol.deleteMany({
     email: { $in: ['crm@justimobile.com', 'caja@justimobile.com'] },
   });
 
-  await usersCol.updateOne(
-    { email: 'glrd4726ml@gmail.com' },
-    {
-      $setOnInsert: {
-        _id: new ObjectId(),
-        email: 'glrd4726ml@gmail.com',
-        fullName: 'Master System Owner',
-        refreshTokenHash: null,
-        createdAt: now,
-      },
-      $set: {
-        passwordHash: masterPasswordHash,
-        role: 'MASTER',
-        branch: 'LOCALES',
-        isActive: true,
-        updatedAt: now,
-      },
-    },
-    { upsert: true },
-  );
-
-  await usersCol.updateOne(
-    { email: 'admin@justimobile.com' },
-    {
-      $setOnInsert: {
-        _id: new ObjectId(),
-        email: 'admin@justimobile.com',
-        passwordHash: adminPasswordHash,
-        fullName: 'Administrador General',
-        role: 'ADMIN',
-        refreshTokenHash: null,
-        isActive: true,
-        createdAt: now,
-      },
-      $set: { branch: 'LOCALES', updatedAt: now },
-    },
-    { upsert: true },
-  );
-
-  await usersCol.updateOne(
-    { email: 'gregory@justimobile.com' },
-    {
-      $setOnInsert: {
-        _id: new ObjectId(),
-        email: 'gregory@justimobile.com',
-        passwordHash: crmPasswordHash,
-        fullName: 'Gregory (CRM)',
-        role: 'CRM',
-        refreshTokenHash: null,
-        isActive: true,
-        createdAt: now,
-      },
-      $set: { branch: 'LOCALES', updatedAt: now },
-    },
-    { upsert: true },
-  );
-
-  await usersCol.updateOne(
-    { email: 'daniel@justimobile.com' },
-    {
-      $setOnInsert: {
-        _id: new ObjectId(),
-        email: 'daniel@justimobile.com',
-        passwordHash: cashierPasswordHash,
-        fullName: 'Daniel (Cajero)',
-        role: 'CASHIER',
-        refreshTokenHash: null,
-        isActive: true,
-        createdAt: now,
-      },
-      $set: { branch: 'LOCALES', updatedAt: now },
-    },
-    { upsert: true },
-  );
+  for (const def of SEED_USERS) {
+    await upsertSeedUser(usersCol, def, now, logger);
+  }
 
   const gregoryDoc = await usersCol.findOne({
     email: 'gregory@justimobile.com',

@@ -4,7 +4,7 @@ import {
   Logger,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { SettingsService } from '../../master/services/settings.service';
+import { MercadoPagoSettings, SettingsService } from '../../master/services/settings.service';
 
 export interface CreateQrOrderParams {
   totalPesos: number;
@@ -12,6 +12,7 @@ export interface CreateQrOrderParams {
   externalReference: string;
   cashierBranch?: string;
   cashierName?: string;
+  companyId?: string | null;
 }
 
 export interface QrOrderResult {
@@ -30,9 +31,32 @@ export class MercadoPagoPosService {
 
   constructor(private readonly settingsService: SettingsService) {}
 
-  async createQrOrder(params: CreateQrOrderParams): Promise<QrOrderResult> {
+  private async resolveMpSettings(
+    companyId?: string | null,
+  ): Promise<MercadoPagoSettings | null> {
+    if (typeof this.settingsService.resolveIntegrationSettings === 'function') {
+      return this.settingsService.resolveIntegrationSettings('mercadoPago', companyId);
+    }
     const settings = await this.settingsService.getSettings();
-    const mp = settings.mercadoPago;
+    return settings.mercadoPago ?? null;
+  }
+
+  private async fetchWithTimeout(
+    url: string,
+    init: RequestInit,
+    timeoutMs = 12_000,
+  ): Promise<Response> {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...init, signal: controller.signal });
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  }
+
+  async createQrOrder(params: CreateQrOrderParams): Promise<QrOrderResult> {
+    const mp = await this.resolveMpSettings(params.companyId);
 
     if (!mp || !mp.isEnabled || !mp.accessToken) {
       return {
@@ -46,6 +70,9 @@ export class MercadoPagoPosService {
 
     const isSandbox = Boolean(mp.isSandbox);
     const token = mp.accessToken.trim();
+    const notificationUrl =
+      process.env.MERCADOPAGO_WEBHOOK_URL ||
+      'https://justimobileapi.onrender.com/api/v1/sales/mercadopago/webhook';
 
     try {
       const preferencePayload = {
@@ -59,22 +86,26 @@ export class MercadoPagoPosService {
         ],
         external_reference: params.externalReference,
         statement_descriptor: 'JUSTIMOBILE',
-        notification_url: 'https://justimobileapi.onrender.com/api/v1/sales/mercadopago/webhook',
+        notification_url: notificationUrl,
         metadata: {
           branch: params.cashierBranch || 'LOCALES',
           cashier: params.cashierName || 'Operador POS',
+          companyId: params.companyId || null,
         },
       };
 
-      const res = await fetch('https://api.mercadopago.com/checkout/preferences', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-          'User-Agent': 'JustiMobile-POS-Client/1.0',
+      const res = await this.fetchWithTimeout(
+        'https://api.mercadopago.com/checkout/preferences',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+            'User-Agent': 'JustiMobile-POS-Client/1.0',
+          },
+          body: JSON.stringify(preferencePayload),
         },
-        body: JSON.stringify(preferencePayload),
-      });
+      );
 
       const data = await res.json().catch(() => null);
 
@@ -114,9 +145,11 @@ export class MercadoPagoPosService {
     }
   }
 
-  async checkPaymentStatus(externalReference: string) {
-    const settings = await this.settingsService.getSettings();
-    const mp = settings.mercadoPago;
+  async checkPaymentStatus(
+    externalReference: string,
+    companyId?: string | null,
+  ) {
+    const mp = await this.resolveMpSettings(companyId);
 
     if (!mp || !mp.accessToken) {
       return {
@@ -133,15 +166,29 @@ export class MercadoPagoPosService {
         externalReference,
       )}&sort=date_created&criteria=desc`;
 
-      const res = await fetch(url, {
-        headers: {
-          Authorization: `Bearer ${token}`,
+      const res = await this.fetchWithTimeout(
+        url,
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
         },
-      });
+        10_000,
+      );
 
       const data = await res.json().catch(() => null);
 
-      if (!res.ok || !data || !Array.isArray(data.results)) {
+      if (!res.ok) {
+        this.logger.warn(
+          `Consulta de pago Mercado Pago devolvió HTTP ${res.status} para ${externalReference}`,
+        );
+        return {
+          isPaid: false,
+          status: 'pending',
+        };
+      }
+
+      if (!data || !Array.isArray(data.results)) {
         return {
           isPaid: false,
           status: 'pending',

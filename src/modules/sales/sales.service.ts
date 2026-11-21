@@ -11,6 +11,7 @@ import {
   InventoryMovement,
   InventoryMovementDocument,
 } from '../inventory/schemas/inventory-movement.schema';
+import { AfipInvoiceService } from '../afip/services/afip-invoice.service';
 import { MasterService } from '../master/master.service';
 import { TreasuryService } from '../treasury/treasury.service';
 import {
@@ -60,6 +61,7 @@ export class SalesService {
     @Optional() queryService?: SalesQueryService,
     @Optional() private readonly mpPosService?: MercadoPagoPosService,
     @Optional() biService?: SalesBiService,
+    @Optional() private readonly afipInvoiceService?: AfipInvoiceService,
   ) {
     this.pricingService =
       pricingService ||
@@ -75,6 +77,7 @@ export class SalesService {
         this.crmService,
         this.masterService,
         this.treasuryService,
+        this.afipInvoiceService,
       );
 
     this.queryService =
@@ -93,11 +96,14 @@ export class SalesService {
     return this.mpPosService.createQrOrder(params);
   }
 
-  checkMercadoPagoPaymentStatus(externalReference: string) {
+  checkMercadoPagoPaymentStatus(
+    externalReference: string,
+    companyId?: string | null,
+  ) {
     if (!this.mpPosService) {
       throw new ServiceUnavailableException('Servicio de Mercado Pago no inicializado');
     }
-    return this.mpPosService.checkPaymentStatus(externalReference);
+    return this.mpPosService.checkPaymentStatus(externalReference, companyId);
   }
 
   /**
@@ -115,13 +121,28 @@ export class SalesService {
     cashierId: string,
     headerIdempotencyKey?: string,
     assignedBranch = 'LOCALES',
+    companyId?: string | null,
   ) {
     return this.transactionService.createSale(
       dto,
       cashierId,
       headerIdempotencyKey,
       assignedBranch,
+      companyId,
     );
+  }
+
+  emitSaleAfipInvoice(
+    saleId: string,
+    actor: AuthenticatedUser,
+    options?: {
+      cbteTipoOverride?: number;
+      docTipo?: number;
+      docNro?: string;
+      condicionIva?: string;
+    },
+  ) {
+    return this.transactionService.emitAfipInvoiceForSale(saleId, actor, options);
   }
 
   /**

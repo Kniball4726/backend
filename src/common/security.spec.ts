@@ -12,6 +12,7 @@ import { createHash } from 'crypto';
 import { Types } from 'mongoose';
 import { AuthService } from '../modules/auth/auth.service';
 import { LoginSchema } from '../modules/auth/dto/auth.dto';
+import { JwtStrategy } from '../modules/auth/strategies/jwt.strategy';
 import { CrmService } from '../modules/crm/crm.service';
 import { CreateOrLoadCustomerSchema } from '../modules/crm/dto/customer.dto';
 import { ApiKeysService } from '../modules/master/services/api-keys.service';
@@ -277,7 +278,7 @@ describe('Suite de Pruebas de Seguridad del Backend (OWASP API Security)', () =>
       await expect(
         authService.login({
           email: 'daniel@justimobile.com',
-          password: 'Caja123!',
+          password: 'cualquier-clave',
         }),
       ).rejects.toThrow(UnauthorizedException);
 
@@ -625,6 +626,61 @@ describe('Suite de Pruebas de Seguridad del Backend (OWASP API Security)', () =>
       await expect(
         treasuryService.closeRegister(registerBId.toString(), sellerAUser),
       ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('debe propagar companyId y companyName en JWT y JwtStrategy.validate para integraciones multi-tenant', async () => {
+      const companyId = new Types.ObjectId();
+      const passwordHash = await bcrypt.hash('Pass123!', 10);
+      const mockUsersService = {
+        findByEmail: jest.fn().mockResolvedValue({
+          _id: new Types.ObjectId(),
+          email: 'cajero@empresa2.com',
+          fullName: 'Cajero Empresa 2',
+          role: UserRole.CASHIER,
+          branch: 'CARRERAS',
+          companyId,
+          companyName: 'Empresa Secundaria',
+          isActive: true,
+          passwordHash,
+        }),
+        updateRefreshTokenHash: jest.fn().mockResolvedValue(undefined),
+      };
+      const mockJwtService = {
+        signAsync: jest.fn().mockResolvedValue('jwt_token_mt'),
+      };
+      const mockConfigService = {
+        get: jest.fn((_k: string, def?: string) => def ?? 'secret'),
+      };
+
+      const authService = new AuthService(
+        mockUsersService as never,
+        mockJwtService as never,
+        mockConfigService as never,
+      );
+      await authService.login({
+        email: 'cajero@empresa2.com',
+        password: 'Pass123!',
+      });
+
+      expect(mockJwtService.signAsync).toHaveBeenCalledWith(
+        expect.objectContaining({
+          companyId: companyId.toString(),
+          companyName: 'Empresa Secundaria',
+        }),
+        expect.any(Object),
+      );
+
+      const strategy = new JwtStrategy(mockConfigService as never);
+      const validated = strategy.validate({
+        sub: new Types.ObjectId().toString(),
+        email: 'cajero@empresa2.com',
+        fullName: 'Cajero Empresa 2',
+        role: UserRole.CASHIER,
+        companyId: companyId.toString(),
+        companyName: 'Empresa Secundaria',
+      });
+      expect(validated.companyId).toBe(companyId.toString());
+      expect(validated.companyName).toBe('Empresa Secundaria');
     });
   });
 });

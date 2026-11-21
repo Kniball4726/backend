@@ -25,6 +25,7 @@ import { RolesGuard } from '../../common/guards/roles.guard';
 import {
   CancelSaleDto,
   CreateSaleDto,
+  EmitSaleAfipDto,
   PreviewSaleDto,
 } from './dto/sale.dto';
 import { SalesService } from './sales.service';
@@ -69,7 +70,23 @@ export class SalesController {
       user.sub,
       idempotencyKey,
       user.branch || 'LOCALES',
+      user.companyId ?? null,
     );
+  }
+
+  @Post(':id/afip/emit')
+  @HttpCode(HttpStatus.OK)
+  @Roles(UserRole.CASHIER, UserRole.ADMIN)
+  @ApiOperation({
+    summary:
+      'Emitir o reintentar emisión de factura electrónica AFIP / ARCA (WSAA + FECAESolicitar) para una venta existente',
+  })
+  emitAfipInvoice(
+    @Param('id') id: string,
+    @Body() dto: EmitSaleAfipDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.salesService.emitSaleAfipInvoice(id, user, dto);
   }
 
   @Post(':id/cancel')
@@ -181,6 +198,7 @@ export class SalesController {
       externalReference: dto.externalReference,
       cashierBranch: user.branch,
       cashierName: user.fullName,
+      companyId: user.companyId ?? null,
     });
   }
 
@@ -192,7 +210,11 @@ export class SalesController {
   })
   checkMercadoPagoStatus(
     @Param('externalReference') externalReference: string,
+    @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.salesService.checkMercadoPagoPaymentStatus(externalReference);
+    return this.salesService.checkMercadoPagoPaymentStatus(
+      externalReference,
+      user.companyId ?? null,
+    );
   }
 }
