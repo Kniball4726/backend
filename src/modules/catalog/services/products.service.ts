@@ -5,6 +5,10 @@ import {
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
+import {
+  applyTenantFilter,
+  parseCompanyObjectId,
+} from '../../../common/helpers/tenant.helper';
 import { CreateProductDto, UpdateProductDto } from '../dto/catalog.dto';
 import { Category, CategoryDocument } from '../schemas/category.schema';
 import { Product, ProductDocument } from '../schemas/product.schema';
@@ -18,17 +22,32 @@ export class ProductsService {
     private readonly productModel: Model<ProductDocument>,
   ) {}
 
-  async createProduct(dto: CreateProductDto) {
-    if (!Types.ObjectId.isValid(dto.categoryId)) {
+  private async assertCategoryExistsForTenant(
+    categoryId: string,
+    companyId?: string | null,
+  ): Promise<void> {
+    if (!Types.ObjectId.isValid(categoryId)) {
       throw new BadRequestException('categoryId inválido');
     }
-
-    const category = await this.categoryModel.findById(dto.categoryId).lean();
+    const catFilter: Record<string, unknown> = {
+      _id: new Types.ObjectId(categoryId),
+    };
+    applyTenantFilter(catFilter, companyId);
+    const category =
+      typeof this.categoryModel.findOne === 'function'
+        ? await this.categoryModel.findOne(catFilter).lean()
+        : await this.categoryModel.findById(categoryId).lean();
     if (!category) {
       throw new NotFoundException('La categoría especificada no existe');
     }
+  }
 
+  async createProduct(dto: CreateProductDto, companyId?: string | null) {
+    await this.assertCategoryExistsForTenant(dto.categoryId, companyId);
+
+    const companyObjId = parseCompanyObjectId(companyId);
     const created = await this.productModel.create({
+      ...(companyObjId ? { companyId: companyObjId } : {}),
       externalId: null,
       categoryId: new Types.ObjectId(dto.categoryId),
       sku: dto.sku.toUpperCase(),
@@ -52,8 +71,10 @@ export class ProductsService {
     categoryId?: string,
     search?: string,
     includeInactive = false,
+    companyId?: string | null,
   ) {
     const filter: Record<string, unknown> = {};
+    applyTenantFilter(filter, companyId);
     if (!includeInactive) {
       filter.isActive = true;
     }
@@ -77,7 +98,7 @@ export class ProductsService {
    * 2. Usa el índice B-Tree único { barcode: 1 } (O(log n))incluyendo variantes EAN-13 / GTIN-14 (cero inicial).
    * 3. Si no coincide por EAN-13, hace fallback instantáneo al índice único { sku: 1 } (Codigo corto del Excel, ej. "297").
    */
-  async findByBarcode(rawCode: string) {
+  async findByBarcode(rawCode: string, companyId?: string | null) {
     const cleanCode = rawCode.replace(/[\r\n\s]+/g, '').trim();
     if (!cleanCode) {
       throw new BadRequestException('Código de barras vacío');
@@ -90,21 +111,22 @@ export class ProductsService {
       barcodeCandidates.add(`0${cleanCode}`); // UPC-A -> EAN-13
     }
 
-    let product = await this.productModel
-      .findOne({
-        barcode: { $in: Array.from(barcodeCandidates) },
-        isActive: true,
-      })
-      .lean();
+    const barcodeFilter: Record<string, unknown> = {
+      barcode: { $in: Array.from(barcodeCandidates) },
+      isActive: true,
+    };
+    applyTenantFilter(barcodeFilter, companyId);
+
+    let product = await this.productModel.findOne(barcodeFilter).lean();
 
     // Fallback al Código corto del Excel (SKU) para productos sin etiqueta EAN (ej. Codigo 297)
     if (!product) {
-      product = await this.productModel
-        .findOne({
-          sku: cleanCode.toUpperCase(),
-          isActive: true,
-        })
-        .lean();
+      const skuFilter: Record<string, unknown> = {
+        sku: cleanCode.toUpperCase(),
+        isActive: true,
+      };
+      applyTenantFilter(skuFilter, companyId);
+      product = await this.productModel.findOne(skuFilter).lean();
     }
 
     if (!product) {
@@ -116,25 +138,36 @@ export class ProductsService {
     return product;
   }
 
-  async updateProduct(id: string, dto: UpdateProductDto) {
+  async updateProduct(
+    id: string,
+    dto: UpdateProductDto,
+    companyId?: string | null,
+  ) {
     if (!Types.ObjectId.isValid(id)) {
       throw new BadRequestException('ID de producto inválido');
     }
 
     const updatePayload: Record<string, unknown> = { ...dto };
     if (dto.categoryId) {
-      if (!Types.ObjectId.isValid(dto.categoryId)) {
-        throw new BadRequestException('categoryId inválido');
-      }
+      await this.assertCategoryExistsForTenant(dto.categoryId, companyId);
       updatePayload.categoryId = new Types.ObjectId(dto.categoryId);
     }
     if (dto.priceCents !== undefined) {
       updatePayload.price = dto.priceCents;
     }
 
-    const updated = await this.productModel
-      .findByIdAndUpdate(id, { $set: updatePayload }, { new: true })
-      .lean();
+    const companyObjId = parseCompanyObjectId(companyId);
+    const updated = companyObjId
+      ? await this.productModel
+          .findOneAndUpdate(
+            { _id: new Types.ObjectId(id), companyId: companyObjId },
+            { $set: updatePayload },
+            { new: true },
+          )
+          .lean()
+      : await this.productModel
+          .findByIdAndUpdate(id, { $set: updatePayload }, { new: true })
+          .lean();
 
     if (!updated) {
       throw new NotFoundException('Producto no encontrado');
@@ -142,14 +175,23 @@ export class ProductsService {
     return updated;
   }
 
-  async deleteProduct(id: string) {
+  async deleteProduct(id: string, companyId?: string | null) {
     if (!Types.ObjectId.isValid(id)) {
       throw new BadRequestException('ID de producto inválido');
     }
 
-    const updated = await this.productModel
-      .findByIdAndUpdate(id, { $set: { isActive: false } }, { new: true })
-      .lean();
+    const companyObjId = parseCompanyObjectId(companyId);
+    const updated = companyObjId
+      ? await this.productModel
+          .findOneAndUpdate(
+            { _id: new Types.ObjectId(id), companyId: companyObjId },
+            { $set: { isActive: false } },
+            { new: true },
+          )
+          .lean()
+      : await this.productModel
+          .findByIdAndUpdate(id, { $set: { isActive: false } }, { new: true })
+          .lean();
 
     if (!updated) {
       throw new NotFoundException('Producto no encontrado');

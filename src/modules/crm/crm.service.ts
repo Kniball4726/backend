@@ -2,6 +2,10 @@ import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { ClientSession, Model, Types } from 'mongoose';
 import { escapeRegex } from '../../common/helpers/mongo.helper';
+import {
+  applyTenantFilter,
+  parseCompanyObjectId,
+} from '../../common/helpers/tenant.helper';
 import { MasterService } from '../master/master.service';
 import {
   applyAssignedDiscountToCustomer,
@@ -30,11 +34,19 @@ export class CrmService {
     assertMasterCrmRules(settings, discountPercentage);
   }
 
-  private notifyDiscountAssigned(payload: unknown, isAvailable: boolean) {
+  private notifyDiscountAssigned(
+    payload: unknown,
+    isAvailable: boolean,
+    companyId?: string | null,
+  ) {
     if (!isAvailable) return;
+    const obj = payload as Record<string, unknown>;
+    const resolvedCompanyId =
+      companyId ?? (obj?.companyId ? String(obj.companyId) : null);
     void this.masterService?.dispatchWebhookEvent(
       'customer.discount_assigned',
-      payload as Record<string, unknown>,
+      obj,
+      resolvedCompanyId,
     );
   }
 
@@ -42,18 +54,28 @@ export class CrmService {
     dto: CreateOrLoadCustomerDto,
     crmUserId: string,
     assignedBranch: 'LOCALES' | 'CARRERAS' = 'LOCALES',
+    companyId?: string | null,
   ) {
     await this.validateMasterCrmRules(dto.discountPercentage);
 
     const now = new Date();
     const normalizedEmail = dto.email.toLowerCase().trim();
-    const existing = await this.customerModel
-      .findOne({ email: normalizedEmail })
-      .exec();
+    const findFilter: Record<string, unknown> = { email: normalizedEmail };
+    applyTenantFilter(findFilter, companyId);
+    const existing = await this.customerModel.findOne(findFilter).exec();
 
     if (existing) {
       existing.fullName = dto.fullName;
       existing.branch = assignedBranch;
+      if (dto.dni !== undefined) {
+        existing.dni = dto.dni?.trim() || null;
+      }
+      if (dto.taxId !== undefined) {
+        existing.taxId = dto.taxId?.trim() || null;
+      }
+      if (dto.ivaCondition !== undefined) {
+        existing.ivaCondition = dto.ivaCondition;
+      }
       const isAvailable = applyAssignedDiscountToCustomer(existing, {
         discountPercentage: dto.discountPercentage,
         crmUserId,
@@ -66,14 +88,21 @@ export class CrmService {
       return updatedObj;
     }
 
-    const newCustomerDoc = buildNewCustomerDoc({
-      fullName: dto.fullName,
-      normalizedEmail,
-      branch: assignedBranch,
-      discountPercentage: dto.discountPercentage,
-      crmUserId,
-      now,
-    });
+    const companyObjId = parseCompanyObjectId(companyId);
+    const newCustomerDoc = {
+      ...(companyObjId ? { companyId: companyObjId } : {}),
+      ...buildNewCustomerDoc({
+        fullName: dto.fullName,
+        normalizedEmail,
+        branch: assignedBranch,
+        dni: dto.dni,
+        taxId: dto.taxId,
+        ivaCondition: dto.ivaCondition,
+        discountPercentage: dto.discountPercentage,
+        crmUserId,
+        now,
+      }),
+    };
     const created = await this.customerModel.create(newCustomerDoc);
     const createdObj = created.toObject();
     this.notifyDiscountAssigned(
@@ -87,6 +116,7 @@ export class CrmService {
     customerId: string,
     dto: AssignDiscountDto,
     crmUserId: string,
+    companyId?: string | null,
   ) {
     await this.validateMasterCrmRules(dto.discountPercentage);
 
@@ -94,9 +124,24 @@ export class CrmService {
       throw new NotFoundException('ID de cliente inválido');
     }
 
-    const customer = await this.customerModel.findById(customerId).exec();
+    const companyObjId = parseCompanyObjectId(companyId);
+    const customer = companyObjId
+      ? await this.customerModel
+          .findOne({ _id: new Types.ObjectId(customerId), companyId: companyObjId })
+          .exec()
+      : await this.customerModel.findById(customerId).exec();
     if (!customer) {
       throw new NotFoundException('Cliente no encontrado en el CRM');
+    }
+
+    if (dto.dni !== undefined) {
+      customer.dni = dto.dni?.trim() || null;
+    }
+    if (dto.taxId !== undefined) {
+      customer.taxId = dto.taxId?.trim() || null;
+    }
+    if (dto.ivaCondition !== undefined) {
+      customer.ivaCondition = dto.ivaCondition;
     }
 
     applyAssignedDiscountToCustomer(customer, {
@@ -109,29 +154,57 @@ export class CrmService {
     return customer.toObject();
   }
 
-  async searchForPos(query?: string, onlyWithActiveDiscount?: boolean) {
+  async searchForPos(
+    query?: string,
+    onlyWithActiveDiscount?: boolean,
+    companyId?: string | null,
+    options?: { branch?: string; limit?: number; page?: number },
+  ) {
     const filter: Record<string, unknown> = { isActive: true };
+    applyTenantFilter(filter, companyId);
+
+    if (
+      options?.branch &&
+      (options.branch.toUpperCase() === 'LOCALES' ||
+        options.branch.toUpperCase() === 'CARRERAS')
+    ) {
+      filter.branch = options.branch.toUpperCase();
+    }
 
     if (query && query.trim().length > 0) {
       const regex = new RegExp(escapeRegex(query.trim()), 'i');
-      filter.$or = [{ fullName: regex }, { email: regex }];
+      filter.$or = [
+        { fullName: regex },
+        { email: regex },
+        { dni: regex },
+        { taxId: regex },
+      ];
     }
     if (onlyWithActiveDiscount) {
       filter['activeDiscount.isAvailable'] = true;
     }
 
-    return this.customerModel
-      .find(filter)
-      .sort({ updatedAt: -1 })
-      .limit(50)
-      .lean();
+    const safeLimit = Math.min(Math.max(1, Number(options?.limit) || 100), 500);
+    const safePage = Math.max(1, Number(options?.page) || 1);
+    const skip = (safePage - 1) * safeLimit;
+
+    const queryChain = this.customerModel.find(filter).sort({ updatedAt: -1 });
+    if (skip > 0 && typeof queryChain.skip === 'function') {
+      queryChain.skip(skip);
+    }
+    return queryChain.limit(safeLimit).lean();
   }
 
-  async findById(customerId: string) {
+  async findById(customerId: string, companyId?: string | null) {
     if (!Types.ObjectId.isValid(customerId)) {
       throw new NotFoundException('ID de cliente inválido');
     }
-    const customer = await this.customerModel.findById(customerId).lean();
+    const companyObjId = parseCompanyObjectId(companyId);
+    const customer = companyObjId
+      ? await this.customerModel
+          .findOne({ _id: new Types.ObjectId(customerId), companyId: companyObjId })
+          .lean()
+      : await this.customerModel.findById(customerId).lean();
     if (!customer) {
       throw new NotFoundException('Cliente no encontrado en el CRM');
     }
@@ -142,12 +215,14 @@ export class CrmService {
     customerId: string,
     receiptNumber: string,
     session?: ClientSession,
+    companyId?: string | null,
   ): Promise<ConsumedCustomerDiscount> {
     return consumeDiscountInTransaction(
       this.customerModel,
       customerId,
       receiptNumber,
       session,
+      companyId,
     );
   }
 

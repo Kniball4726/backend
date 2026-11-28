@@ -15,7 +15,7 @@ import { AuthenticatedUser } from '../../common/enums/role.enum';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RateLimiterGuard } from '../../common/guards/rate-limiter.guard';
 import { AuthService } from './auth.service';
-import { LoginDto, RefreshTokenDto } from './dto/auth.dto';
+import { ChangePasswordDto, LoginDto, RefreshTokenDto } from './dto/auth.dto';
 
 @ApiTags('Auth (Autenticación Mobile-First)')
 @Controller('auth')
@@ -31,11 +31,11 @@ export class AuthController {
       'Iniciar sesión en app móvil (Devuelve Access Token, Refresh Token y Rol: ADMIN | CRM | CASHIER)',
   })
   login(@Body() dto: LoginDto, @Req() req: any) {
+    // Fastify con trustProxy: true ya resuelve de forma segura req.ip sin confiar en x-forwarded-for falsificado
     const rawIp =
-      req?.headers?.['x-forwarded-for'] ||
-      req?.headers?.['x-real-ip'] ||
       req?.ip ||
       req?.socket?.remoteAddress ||
+      req?.headers?.['x-real-ip'] ||
       '127.0.0.1';
     const clientIp = String(Array.isArray(rawIp) ? rawIp[0] : rawIp)
       .split(',')[0]
@@ -44,6 +44,8 @@ export class AuthController {
   }
 
   @Post('refresh')
+  @UseGuards(RateLimiterGuard)
+  @Throttle({ limit: 20, ttlSeconds: 60 })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Rotar Access Token y Refresh Token para mantener sesión móvil activa',
@@ -59,6 +61,21 @@ export class AuthController {
   @ApiOperation({ summary: 'Cerrar sesión e invalidar Refresh Token' })
   logout(@CurrentUser() user: AuthenticatedUser) {
     return this.authService.logout(user.sub);
+  }
+
+  @Post('change-password')
+  @UseGuards(JwtAuthGuard, RateLimiterGuard)
+  @Throttle({ limit: 8, ttlSeconds: 60 })
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Cambiar la propia contraseña y rotar sesiones activas',
+  })
+  changePassword(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: ChangePasswordDto,
+  ) {
+    return this.authService.changePassword(user.sub, dto);
   }
 
   @Get('me')

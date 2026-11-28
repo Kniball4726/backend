@@ -22,6 +22,8 @@ export function resolveIdempotencyKey(
 
 export function buildNewSaleDocument(params: {
   saleId: Types.ObjectId;
+  companyObjId?: Types.ObjectId | null;
+  branch?: 'LOCALES' | 'CARRERAS';
   receiptNumber: string;
   idempotencyKey: string;
   cashierObjId: Types.ObjectId;
@@ -33,6 +35,8 @@ export function buildNewSaleDocument(params: {
 }) {
   const {
     saleId,
+    companyObjId,
+    branch,
     receiptNumber,
     idempotencyKey,
     cashierObjId,
@@ -45,6 +49,8 @@ export function buildNewSaleDocument(params: {
 
   return {
     _id: saleId,
+    ...(companyObjId ? { companyId: companyObjId } : {}),
+    branch: branch === 'CARRERAS' ? ('CARRERAS' as const) : ('LOCALES' as const),
     receiptNumber,
     idempotencyKey,
     cashierId: cashierObjId,

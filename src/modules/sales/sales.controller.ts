@@ -22,6 +22,7 @@ import { Roles } from '../../common/decorators/roles.decorator';
 import { AuthenticatedUser, UserRole } from '../../common/enums/role.enum';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
+import { resolveScopedCompanyId } from '../../common/helpers/tenant.helper';
 import {
   CancelSaleDto,
   CreateSaleDto,
@@ -44,8 +45,11 @@ export class SalesController {
     summary:
       'Cotizar carrito en tiempo real (calcula subtotal, descuento CRM del cliente, impuestos y total antes de cobrar) [Solo CASHIER y MASTER]',
   })
-  preview(@Body() dto: PreviewSaleDto) {
-    return this.salesService.previewSale(dto);
+  preview(
+    @Body() dto: PreviewSaleDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.salesService.previewSale(dto, resolveScopedCompanyId(user));
   }
 
   @Post()
@@ -89,19 +93,33 @@ export class SalesController {
     return this.salesService.emitSaleAfipInvoice(id, user, dto);
   }
 
+  @Post(':id/afip/credit-note')
+  @HttpCode(HttpStatus.OK)
+  @Roles(UserRole.ADMIN)
+  @ApiOperation({
+    summary:
+      'Emitir o reintentar Nota de Crédito electrónica AFIP / ARCA (CbteTipo 3/8/13) para una venta anulada con CAE',
+  })
+  emitAfipCreditNote(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.salesService.emitSaleAfipCreditNote(id, user);
+  }
+
   @Post(':id/cancel')
   @HttpCode(HttpStatus.OK)
   @Roles(UserRole.ADMIN)
   @ApiOperation({
     summary:
-      'Anular venta con transacción ACID (devuelve stock al Kardex, restaura descuento CRM y descuenta de la caja del vendedor) [Rol: ADMIN, MASTER]',
+      'Anular venta con transacción ACID (devuelve stock al Kardex, restaura descuento CRM, descuenta efectivo de caja y emite Nota de Crédito AFIP) [Rol: ADMIN, MASTER]',
   })
   cancel(
     @Param('id') id: string,
     @Body() dto: CancelSaleDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.salesService.cancelSale(id, dto, user.sub);
+    return this.salesService.cancelSale(id, dto, user.sub, user);
   }
 
   @Get()
@@ -122,17 +140,24 @@ export class SalesController {
     description:
       'Filtrar solo ventas de la caja actualmente abierta (por defecto true para el POS del cajero)',
   })
+  @ApiQuery({ name: 'from', required: false, description: 'Fecha inicio ISO-8601' })
+  @ApiQuery({ name: 'to', required: false, description: 'Fecha fin ISO-8601' })
+  @ApiQuery({ name: 'page', required: false, description: 'Página (1..N)' })
   findAll(
     @CurrentUser() user: AuthenticatedUser,
     @Query('limit') limit?: string,
     @Query('cashierId') cashierId?: string,
     @Query('activeRegisterOnly') activeRegisterOnly?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('page') page?: string,
   ) {
     return this.salesService.findAllSales(
       limit ? Number(limit) : 50,
       user,
       cashierId,
       activeRegisterOnly === 'true',
+      { from, to, page: page ? Number(page) : undefined },
     );
   }
 
@@ -167,12 +192,14 @@ export class SalesController {
     description: 'Filtrar por sucursal: ALL, LOCALES o CARRERAS',
   })
   getBusinessIntelligence(
+    @CurrentUser() user: AuthenticatedUser,
     @Query('timeRange') timeRange?: 'today' | '7d' | '30d' | 'all',
     @Query('branch') branch?: string,
   ) {
     return this.salesService.getBusinessIntelligence(
       timeRange || '7d',
       branch || 'ALL',
+      resolveScopedCompanyId(user),
     );
   }
 

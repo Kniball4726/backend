@@ -14,7 +14,12 @@ import { Roles } from '../../common/decorators/roles.decorator';
 import { AuthenticatedUser, UserRole } from '../../common/enums/role.enum';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
-import { AssignUserBranchDto, CreateUserDto } from './dto/user.dto';
+import {
+  AssignUserBranchDto,
+  CreateUserDto,
+  ResetUserPasswordDto,
+  UpdateUserStatusDto,
+} from './dto/user.dto';
 import { UsersService, UserSummary } from './users.service';
 
 @ApiTags('Users (Operadores: ADMIN, CRM, CASHIER y Asignación de Sucursal LOCALES | CARRERAS)')
@@ -48,7 +53,35 @@ export class UsersController {
     @Body() dto: AssignUserBranchDto,
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<UserSummary> {
-    return this.usersService.assignBranch(id, dto.branch, user?.role);
+    return this.usersService.assignBranch(id, dto.branch, user);
+  }
+
+  @Patch(':id/status')
+  @Roles(UserRole.ADMIN)
+  @ApiOperation({
+    summary:
+      'Activar o desactivar un operador (al desactivar revoca sus sesiones activas) [Solo ADMIN/MASTER]',
+  })
+  updateStatus(
+    @Param('id') id: string,
+    @Body() dto: UpdateUserStatusDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<UserSummary> {
+    return this.usersService.updateStatus(id, dto.isActive, user);
+  }
+
+  @Patch(':id/password')
+  @Roles(UserRole.ADMIN)
+  @ApiOperation({
+    summary:
+      'Restablecer contraseña de un operador e invalidar sesiones previas [Solo ADMIN/MASTER]',
+  })
+  resetPassword(
+    @Param('id') id: string,
+    @Body() dto: ResetUserPasswordDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.usersService.resetPassword(id, dto.newPassword, user);
   }
 
   @Get()

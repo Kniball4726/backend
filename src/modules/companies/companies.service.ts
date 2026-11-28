@@ -12,6 +12,7 @@ import {
   getConnectedDb,
   parseObjectIdOrThrow,
 } from '../../common/helpers/mongo.helper';
+import { invalidateCompanyStatusCache } from '../../common/helpers/tenant.helper';
 import { COLLECTION_NAMES } from '../../database/json-schemas/constants';
 import { cleanCuit, formatCuit, validateCuit } from '../afip/domain/afip-cuit.validator';
 import { AuditService } from '../master/services/audit.service';
@@ -148,6 +149,7 @@ export class CompaniesService implements OnModuleInit {
       { _id: objectId },
       { $set: { status: newStatus, updatedAt: new Date() } },
     );
+    invalidateCompanyStatusCache(id);
 
     await this.auditService.recordAuditLog({
       action: 'COMPANY_STATUS_TOGGLED',

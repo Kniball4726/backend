@@ -1,6 +1,7 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { Types } from 'mongoose';
 import { UserRole } from '../../common/enums/role.enum';
+import { assertPosOperational } from '../sales/helpers/sale-creation.helper';
 import { CompaniesService } from './companies.service';
 
 describe('Companies & Multi-Tenant Branding Service', () => {
@@ -185,6 +186,45 @@ describe('Companies & Multi-Tenant Branding Service', () => {
           action: 'COMPANY_STATUS_TOGGLED',
         }),
       );
+    });
+
+    it('debe permitir pausar el POS por empresa y bloquear ventas únicamente de esa empresa', async () => {
+      const companyId = new Types.ObjectId();
+      mockCompaniesCol.findOne.mockResolvedValue({
+        _id: companyId,
+        name: 'Sucursal Norte',
+        legalName: 'Norte S.R.L.',
+        cuit: '30712345679',
+        status: 'ACTIVE',
+        posPaused: true,
+        posPausedReason: 'Inventario anual',
+      });
+      mockCompaniesCol.updateOne.mockResolvedValue({ modifiedCount: 1 });
+
+      const updated = await companiesService.update(
+        companyId.toString(),
+        { posPaused: true, posPausedReason: 'Inventario anual' },
+        mockActor,
+      );
+
+      expect(updated.posPaused).toBe(true);
+      expect(mockCompaniesCol.updateOne).toHaveBeenCalledWith(
+        { _id: companyId },
+        expect.objectContaining({
+          $set: expect.objectContaining({
+            posPaused: true,
+            posPausedReason: 'Inventario anual',
+          }),
+        }),
+      );
+
+      const mockConn = {
+        db: { collection: jest.fn().mockReturnValue(mockCompaniesCol) },
+      } as any;
+
+      await expect(
+        assertPosOperational(undefined, mockConn, companyId.toString()),
+      ).rejects.toThrow(ServiceUnavailableException);
     });
   });
 });

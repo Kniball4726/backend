@@ -120,7 +120,7 @@ export async function seedUsersAndMasterSettings(
         businessName: 'JustiMobile POS & CRM',
         receiptFooterText: '¡Gracias por su compra!',
         maxCrmDiscountPercentage: 100,
-        defaultTaxRateBasisPoints: 1600,
+        defaultTaxRateBasisPoints: 2100,
         maintenanceMode: {
           posPaused: false,
           crmPaused: false,

@@ -8,6 +8,12 @@ import {
 } from '../../../common/enums/role.enum';
 import { pesosToCents } from '../../../common/helpers/money.helper';
 import { getConnectedDb } from '../../../common/helpers/mongo.helper';
+import {
+  applyTenantFilter,
+  assertSameTenant,
+  parseCompanyObjectId,
+  resolveScopedCompanyId,
+} from '../../../common/helpers/tenant.helper';
 import { COLLECTION_NAMES } from '../../../database/json-schemas/constants';
 import {
   assertRegisterOwnership,
@@ -33,9 +39,11 @@ export class TreasuryOperationsService {
     user: AuthenticatedUser,
     branch?: string,
     limit = 50,
+    options?: { from?: string; to?: string; page?: number },
   ) {
     const db = getConnectedDb(this.connection);
     const filter: Record<string, unknown> = {};
+    applyTenantFilter(filter, resolveScopedCompanyId(user));
 
     if (user.role === UserRole.CASHIER) {
       filter.branch = user.branch || BranchName.LOCALES;
@@ -47,12 +55,33 @@ export class TreasuryOperationsService {
       filter.userId = new Types.ObjectId(user.sub);
     }
 
-    const docs = await db
+    if (options?.from || options?.to) {
+      const createdRange: Record<string, Date> = {};
+      if (options.from) {
+        const d = new Date(options.from);
+        if (!isNaN(d.getTime())) createdRange.$gte = d;
+      }
+      if (options.to) {
+        const d = new Date(options.to);
+        if (!isNaN(d.getTime())) createdRange.$lte = d;
+      }
+      if (Object.keys(createdRange).length > 0) {
+        filter.createdAt = createdRange;
+      }
+    }
+
+    const safeLimit = Math.min(Math.max(1, Number(limit) || 50), 200);
+    const safePage = Math.max(1, Number(options?.page) || 1);
+    const skip = (safePage - 1) * safeLimit;
+
+    const cursor = db
       .collection(COLLECTION_NAMES.CASH_OPERATIONS)
       .find(filter)
-      .sort({ createdAt: -1 })
-      .limit(Math.min(limit, 200))
-      .toArray();
+      .sort({ createdAt: -1 });
+    if (skip > 0 && typeof cursor.skip === 'function') {
+      cursor.skip(skip);
+    }
+    const docs = await cursor.limit(safeLimit).toArray();
 
     return docs.map((d) =>
       formatOperationDoc(d as unknown as Record<string, unknown>),
@@ -72,6 +101,8 @@ export class TreasuryOperationsService {
     }
 
     const registersCol = db.collection(COLLECTION_NAMES.CASH_REGISTERS);
+    const companyObjId = parseCompanyObjectId(resolveScopedCompanyId(user));
+    const tenantFilter = companyObjId ? { companyId: companyObjId } : {};
     const userObjId = Types.ObjectId.isValid(user.sub)
       ? new Types.ObjectId(user.sub)
       : null;
@@ -83,6 +114,11 @@ export class TreasuryOperationsService {
         status: 'ABIERTA',
       });
       if (candidate) {
+        assertSameTenant(
+          candidate.companyId,
+          user,
+          'No puedes registrar operaciones o gastos sobre la caja de otra empresa.',
+        );
         assertRegisterOwnership(
           candidate,
           user,
@@ -92,14 +128,14 @@ export class TreasuryOperationsService {
       openRegister = candidate;
     } else if (userObjId) {
       openRegister = await registersCol.findOne(
-        { branch, userId: userObjId, status: 'ABIERTA' },
+        { ...tenantFilter, branch, userId: userObjId, status: 'ABIERTA' },
         { sort: { openedAt: -1 } },
       );
     }
 
     if (!openRegister && user.role !== UserRole.CASHIER) {
       openRegister = await registersCol.findOne(
-        { branch, status: 'ABIERTA' },
+        { ...tenantFilter, branch, status: 'ABIERTA' },
         { sort: { openedAt: -1 } },
       );
     }
@@ -115,6 +151,7 @@ export class TreasuryOperationsService {
     const now = new Date();
     const opDoc = {
       _id: new Types.ObjectId(),
+      ...(companyObjId ? { companyId: companyObjId } : {}),
       registerId: openRegister._id,
       userId: userObjId,
       userFullName: user.fullName || 'Operador',

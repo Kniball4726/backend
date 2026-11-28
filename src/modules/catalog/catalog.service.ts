@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import {
   CreateCategoryDto,
   CreateProductDto,
+  UpdateCategoryDto,
   UpdateProductDto,
 } from './dto/catalog.dto';
 import { CatalogSyncService } from './services/catalog-sync.service';
@@ -16,43 +17,57 @@ export class CatalogService {
     private readonly catalogSyncService: CatalogSyncService,
   ) {}
 
-  createCategory(dto: CreateCategoryDto) {
-    return this.categoriesService.createCategory(dto);
+  createCategory(dto: CreateCategoryDto, companyId?: string | null) {
+    return this.categoriesService.createCategory(dto, companyId);
   }
 
-  findAllCategories() {
-    return this.categoriesService.findAllCategories();
+  findAllCategories(companyId?: string | null) {
+    return this.categoriesService.findAllCategories(companyId);
   }
 
-  createProduct(dto: CreateProductDto) {
-    return this.productsService.createProduct(dto);
+  updateCategory(
+    id: string,
+    dto: UpdateCategoryDto,
+    companyId?: string | null,
+  ) {
+    return this.categoriesService.updateCategory(id, dto, companyId);
+  }
+
+  deleteCategory(id: string, companyId?: string | null) {
+    return this.categoriesService.deleteCategory(id, companyId);
+  }
+
+  createProduct(dto: CreateProductDto, companyId?: string | null) {
+    return this.productsService.createProduct(dto, companyId);
   }
 
   findAllProducts(
     categoryId?: string,
     search?: string,
     includeInactive = false,
+    companyId?: string | null,
   ) {
     return this.productsService.findAllProducts(
       categoryId,
       search,
       includeInactive,
+      companyId,
     );
   }
 
-  findByBarcode(barcode: string) {
-    return this.productsService.findByBarcode(barcode);
+  findByBarcode(barcode: string, companyId?: string | null) {
+    return this.productsService.findByBarcode(barcode, companyId);
   }
 
-  updateProduct(id: string, dto: UpdateProductDto) {
-    return this.productsService.updateProduct(id, dto);
+  updateProduct(id: string, dto: UpdateProductDto, companyId?: string | null) {
+    return this.productsService.updateProduct(id, dto, companyId);
   }
 
-  deleteProduct(id: string) {
-    return this.productsService.deleteProduct(id);
+  deleteProduct(id: string, companyId?: string | null) {
+    return this.productsService.deleteProduct(id, companyId);
   }
 
-  syncCatalogDelta(updatedSince?: string) {
-    return this.catalogSyncService.syncCatalogDelta(updatedSince);
+  syncCatalogDelta(updatedSince?: string, companyId?: string | null) {
+    return this.catalogSyncService.syncCatalogDelta(updatedSince, companyId);
   }
 }

@@ -6,7 +6,7 @@ import {
 import { InjectConnection } from '@nestjs/mongoose';
 import { AuthGuard } from '@nestjs/passport';
 import { createHash } from 'crypto';
-import { Connection } from 'mongoose';
+import { Connection, Types } from 'mongoose';
 import { COLLECTION_NAMES } from '../../database/json-schemas/collections.json-schema';
 import { SettingsService } from '../../modules/master/services/settings.service';
 import {
@@ -14,6 +14,7 @@ import {
   AuthenticatedUser,
   UserRole,
 } from '../enums/role.enum';
+import { assertCompanyIsActive } from '../helpers/tenant.helper';
 
 @Injectable()
 export class JwtAuthGuard extends AuthGuard('jwt') {
@@ -67,26 +68,52 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
         email: `apikey+${apiKeyDoc.keyPrefix}@justimobile.external`,
         fullName: `API Key: ${apiKeyDoc.name as string}`,
         role: UserRole.ADMIN,
+        companyId: apiKeyDoc.companyId
+          ? String(apiKeyDoc.companyId.toString())
+          : null,
         isApiKey: true,
         apiKeyPrefix: apiKeyDoc.keyPrefix as string,
         scopes: (apiKeyDoc.scopes as ApiKeyScope[]) || [],
       };
+
+      if (request.user.companyId) {
+        await assertCompanyIsActive(db, request.user.companyId);
+      }
 
       return true;
     }
 
     // Autenticación estándar JWT Bearer para clientes móviles/web
     const activated = (await super.canActivate(context)) as boolean;
-    if (activated && request.user && request.user.role !== UserRole.MASTER) {
-      const killSwitchSec = SettingsService.getLastKillSwitchTimestampSec();
-      if (
-        killSwitchSec > 0 &&
-        request.user.iat &&
-        request.user.iat <= killSwitchSec
-      ) {
-        throw new UnauthorizedException(
-          'Sesión revocada inmediatamente por Kill-Switch de seguridad MASTER.',
-        );
+    if (activated && request.user) {
+      if (request.user.role === UserRole.MASTER && !request.user.isApiKey) {
+        const rawHeaderCompany = request.headers['x-company-id'];
+        const headerCompanyId = Array.isArray(rawHeaderCompany)
+          ? rawHeaderCompany[0]
+          : rawHeaderCompany;
+        if (headerCompanyId && Types.ObjectId.isValid(headerCompanyId.trim())) {
+          request.user = {
+            ...request.user,
+            companyId: headerCompanyId.trim(),
+          };
+        }
+      } else {
+        const killSwitchSec = SettingsService.getLastKillSwitchTimestampSec();
+        if (
+          killSwitchSec > 0 &&
+          request.user.iat &&
+          request.user.iat <= killSwitchSec
+        ) {
+          throw new UnauthorizedException(
+            'Sesión revocada inmediatamente por Kill-Switch de seguridad MASTER.',
+          );
+        }
+        if (request.user.companyId) {
+          await assertCompanyIsActive(
+            this.connection?.db,
+            request.user.companyId,
+          );
+        }
       }
     }
 

@@ -30,6 +30,11 @@ export const CreateApiKeySchema = z.object({
     .max(3650)
     .nullish()
     .describe('Días de vigencia opcionales (null = sin expiración)'),
+  companyId: z
+    .string()
+    .trim()
+    .nullish()
+    .describe('ID de empresa opcional para restringir el alcance de la API Key'),
 });
 
 export class CreateApiKeyDto extends createZodDto(CreateApiKeySchema) {}
@@ -64,6 +69,11 @@ export const CreateWebhookSchema = z.object({
       ]),
     )
     .min(1, 'Selecciona al menos un evento a notificar'),
+  companyId: z
+    .string()
+    .trim()
+    .nullish()
+    .describe('ID de empresa opcional para webhooks aislados por tenant'),
 });
 
 export class CreateWebhookDto extends createZodDto(CreateWebhookSchema) {}

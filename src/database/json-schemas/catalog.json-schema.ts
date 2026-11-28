@@ -10,6 +10,7 @@ export const categoriesJsonSchema: CollectionDefinition = {
       required: ['name', 'slug', 'isActive', 'createdAt', 'updatedAt'],
       properties: {
         _id: { bsonType: 'objectId' },
+        companyId: { bsonType: ['objectId', 'null'] },
         name: { bsonType: 'string', minLength: 1 },
         slug: { bsonType: 'string', minLength: 1 },
         colorHex: { bsonType: ['string', 'null'] },
@@ -46,6 +47,7 @@ export const productsJsonSchema: CollectionDefinition = {
       ],
       properties: {
         _id: { bsonType: 'objectId' },
+        companyId: { bsonType: ['objectId', 'null'] },
         externalId: {
           bsonType: ['int', 'long', 'null'],
           description: 'Id_Producto original del archivo Excel (ultratechrun.xlsx)',
@@ -80,7 +82,7 @@ export const productsJsonSchema: CollectionDefinition = {
           bsonType: ['int', 'long'],
           minimum: 0,
           maximum: 10000,
-          description: 'Impuesto en puntos base (ej. 1600 = 16.00%)',
+          description: 'Impuesto IVA en puntos base (ej. 2100 = 21.00% Argentina)',
         },
         trackInventory: { bsonType: 'bool' },
         stock: {

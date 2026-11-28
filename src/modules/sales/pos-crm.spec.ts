@@ -1,4 +1,5 @@
 import { Types } from 'mongoose';
+import { UserRole } from '../../common/enums/role.enum';
 import {
   COLLECTION_NAMES,
   MONGO_COLLECTION_SCHEMAS,
@@ -10,6 +11,7 @@ import {
   calculateSaleTotals,
   generateReceiptNumber,
 } from './domain/sale-pricing.calculator';
+import { SalesQueryService } from './services/sales-query.service';
 import { SalesService } from './sales.service';
 
 describe('POS + CRM (DB-First & Mobile-First Architecture)', () => {
@@ -641,6 +643,142 @@ describe('POS + CRM (DB-First & Mobile-First Architecture)', () => {
       expect(res.idempotentReplay).toBe(false);
       expect(res.sale).toBeDefined();
       expect((res as any).afipError).toContain('AFIP WSAA timeout');
+    });
+  });
+
+  describe('Aislamiento multi-tenant y paginación en SalesQueryService', () => {
+    it('debe incluir companyId al buscar la caja abierta en findAllSales(activeRegisterOnly=true) y aplicar paginación', async () => {
+      const companyId = new Types.ObjectId().toString();
+      const cashierId = new Types.ObjectId().toString();
+      const regFindOne = jest.fn().mockResolvedValue({
+        _id: new Types.ObjectId(),
+        openedAt: new Date('2026-11-28T08:00:00.000Z'),
+      });
+      const mockConn = {
+        db: {
+          collection: jest.fn((name: string) => {
+            if (name === COLLECTION_NAMES.CASH_REGISTERS) {
+              return { findOne: regFindOne };
+            }
+            return { find: jest.fn().mockReturnValue({ toArray: jest.fn().mockResolvedValue([]) }) };
+          }),
+        },
+      };
+      const leanMock = jest.fn().mockResolvedValue([]);
+      const limitMock = jest.fn().mockReturnValue({ lean: leanMock });
+      const skipMock = jest.fn().mockReturnValue({ limit: limitMock });
+      const sortMock = jest.fn().mockReturnValue({ skip: skipMock, limit: limitMock });
+      const mockSaleModel = { find: jest.fn().mockReturnValue({ sort: sortMock }) };
+
+      const queryService = new SalesQueryService(mockConn as never, mockSaleModel as never);
+      await queryService.findAllSales(
+        50,
+        {
+          sub: cashierId,
+          email: 'cajero@empresa.com',
+          fullName: 'Cajero',
+          role: UserRole.CASHIER,
+          companyId,
+        },
+        undefined,
+        true,
+        { page: 2 },
+      );
+
+      expect(regFindOne).toHaveBeenCalledWith(
+        expect.objectContaining({
+          companyId: new Types.ObjectId(companyId),
+          userId: new Types.ObjectId(cashierId),
+          status: 'ABIERTA',
+        }),
+      );
+      expect(skipMock).toHaveBeenCalledWith(50);
+      expect(limitMock).toHaveBeenCalledWith(50);
+    });
+
+    it('debe filtrar previewSale y consumeCustomerDiscountInTransaction por companyId', async () => {
+      const companyId = new Types.ObjectId().toString();
+      const productId = new Types.ObjectId();
+      const customerId = new Types.ObjectId();
+
+      const mockProductModel = {
+        find: jest.fn().mockReturnValue({
+          lean: jest.fn().mockResolvedValue([
+            {
+              _id: productId,
+              sku: 'SKU-TENANT',
+              name: 'Producto Tenant',
+              priceCents: 10000,
+              taxRateBasisPoints: 2100,
+              trackInventory: false,
+              stock: 10,
+              isActive: true,
+            },
+          ]),
+        }),
+      };
+
+      const mockCrmService = {
+        findById: jest.fn().mockResolvedValue({
+          _id: customerId,
+          fullName: 'Cliente Tenant',
+          email: 'cliente@tenant.com',
+          activeDiscount: { isAvailable: true, percentage: 10 },
+        }),
+      };
+
+      const salesService = new SalesService(
+        {} as never,
+        {} as never,
+        mockProductModel as never,
+        {} as never,
+        mockCrmService as never,
+      );
+
+      await salesService.previewSale(
+        {
+          items: [{ productId: productId.toString(), quantity: 1 }],
+          customerId: customerId.toString(),
+          applyCustomerDiscount: true,
+        },
+        companyId,
+      );
+
+      expect(mockProductModel.find).toHaveBeenCalledWith({
+        _id: { $in: [productId] },
+        isActive: true,
+        companyId: new Types.ObjectId(companyId),
+      });
+      expect(mockCrmService.findById).toHaveBeenCalledWith(
+        customerId.toString(),
+        companyId,
+      );
+
+      const findOneAndUpdate = jest.fn().mockReturnValue({
+        exec: jest.fn().mockResolvedValue({
+          _id: customerId,
+          fullName: 'Cliente Tenant',
+          email: 'cliente@tenant.com',
+          activeDiscount: { percentage: 10 },
+        }),
+      });
+      const updateOne = jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue({}) });
+      const crm = new CrmService({ findOneAndUpdate, updateOne } as never);
+      await crm.consumeCustomerDiscountInTransaction(
+        customerId.toString(),
+        'POS-1',
+        undefined,
+        companyId,
+      );
+
+      expect(findOneAndUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          _id: customerId,
+          companyId: new Types.ObjectId(companyId),
+        }),
+        expect.any(Object),
+        expect.any(Object),
+      );
     });
   });
 });

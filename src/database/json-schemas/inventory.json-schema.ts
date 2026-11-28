@@ -18,6 +18,7 @@ export const inventoryMovementsJsonSchema: CollectionDefinition = {
       ],
       properties: {
         _id: { bsonType: 'objectId' },
+        companyId: { bsonType: ['objectId', 'null'] },
         productId: { bsonType: 'objectId' },
         userId: { bsonType: 'objectId' },
         type: {

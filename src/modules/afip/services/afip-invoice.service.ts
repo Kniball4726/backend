@@ -10,9 +10,11 @@ import { AfipSettings, SettingsService } from '../../master/services/settings.se
 import { SaleAfipInvoice } from '../../sales/schemas/sale.schema';
 import { AFIP_CBTE_TIPO } from '../afip.constants';
 import {
+  assertValidRecipientForVoucher,
   buildRequestCaeParams,
   buildSaleAfipInvoice,
   resolveCbteTipo as resolveCbteTipoDomain,
+  resolveCreditNoteCbteTipo,
   resolveRecipientDocument,
   validateAfipEmissionConfig,
 } from '../domain/afip-voucher.resolver';
@@ -105,6 +107,7 @@ export class AfipInvoiceService {
       options?.cbteTipoOverride ??
       this.resolveCbteTipo(options?.condicionIva, config.defaultCbteTipo);
     const { docTipo, docNro } = resolveRecipientDocument(options);
+    assertValidRecipientForVoucher({ cbteTipo, docTipo, docNro });
     const queueKey = `${config.cuitEmpresa}:${config.ptoVta}:${cbteTipo}:${config.isProduction ? 'prod' : 'homo'}`;
 
     return this.sequenceQueue.enqueue(queueKey, async () => {
@@ -158,6 +161,102 @@ export class AfipInvoiceService {
         `Factura Electrónica AFIP autorizada (${config.isProduction ? 'PROD' : 'HOMO'}): Cbte ${cbteTipo}-${config.ptoVta}-${caeResult.cbteNumero} | CAE: ${caeResult.cae}`,
       );
       return afipInvoice;
+    });
+  }
+
+  /**
+   * Emite una Nota de Crédito electrónica AFIP (CbteTipo 3/8/13 con `CbtesAsoc`)
+   * para anular fiscalmente una venta que ya poseía `afipInvoice` autorizada.
+   * Es idempotente: si ya tiene `afipCreditNote`, la devuelve.
+   */
+  async emitCreditNoteForSale(
+    saleId: string,
+    options?: { companyId?: string | null },
+  ): Promise<SaleAfipInvoice | null> {
+    const afip = await this.resolveAfipSettings(options?.companyId);
+    if (!afip || !afip.isEnabled) {
+      return null;
+    }
+
+    const saleObjectId = parseObjectIdOrThrow(saleId, 'ID de venta inválido');
+    const salesCol = getConnectedDb(this.connection).collection(
+      COLLECTION_NAMES.SALES,
+    );
+    const sale = await salesCol.findOne({ _id: saleObjectId });
+    if (!sale || !sale.afipInvoice) {
+      return null;
+    }
+    if (sale.afipCreditNote) {
+      return sale.afipCreditNote as SaleAfipInvoice;
+    }
+
+    const originalInvoice = sale.afipInvoice as SaleAfipInvoice;
+    const config = validateAfipEmissionConfig(afip);
+    const ncCbteTipo = resolveCreditNoteCbteTipo(originalInvoice.cbteTipo);
+    const ptoVta = originalInvoice.puntoVenta ?? config.ptoVta;
+    const queueKey = `${config.cuitEmpresa}:${ptoVta}:${ncCbteTipo}:${config.isProduction ? 'prod' : 'homo'}`;
+
+    return this.sequenceQueue.enqueue(queueKey, async () => {
+      const freshSale = await salesCol.findOne({ _id: saleObjectId });
+      if (freshSale?.afipCreditNote) {
+        return freshSale.afipCreditNote as SaleAfipInvoice;
+      }
+
+      const ticket = await this.wsaaService.getAccessTicket(
+        afip,
+        options?.companyId,
+      );
+      const lastAuthorized = await this.wsfeService.getLastAuthorizedVoucher({
+        isProduction: config.isProduction,
+        token: ticket.token,
+        sign: ticket.sign,
+        cuit: config.cuitEmpresa,
+        puntoVenta: ptoVta,
+        cbteTipo: ncCbteTipo,
+      });
+
+      const now = new Date();
+      const caeResult = await this.wsfeService.requestCae(
+        buildRequestCaeParams({
+          config: { ...config, ptoVta },
+          ticket,
+          sale,
+          cbteTipo: ncCbteTipo,
+          docTipo: originalInvoice.docTipo,
+          docNro: originalInvoice.docNro,
+          cbteNumero: lastAuthorized + 1,
+          cbtesAsoc: [
+            {
+              tipo: originalInvoice.cbteTipo,
+              ptoVta: originalInvoice.puntoVenta,
+              nro: originalInvoice.cbteNumero,
+              cuit: config.cuitEmpresa,
+            },
+          ],
+          now,
+        }),
+      );
+
+      const afipCreditNote = buildSaleAfipInvoice({
+        cuitEmpresa: config.cuitEmpresa,
+        cbteTipo: ncCbteTipo,
+        ptoVta,
+        docTipo: originalInvoice.docTipo,
+        docNro: originalInvoice.docNro,
+        totalCents: Number(sale.totalCents) || 0,
+        caeResult,
+        emittedAt: now,
+      });
+
+      await salesCol.updateOne(
+        { _id: saleObjectId },
+        { $set: { afipCreditNote, updatedAt: now } },
+      );
+
+      this.logger.log(
+        `Nota de Crédito AFIP autorizada (${config.isProduction ? 'PROD' : 'HOMO'}): Cbte ${ncCbteTipo}-${ptoVta}-${caeResult.cbteNumero} (Asoc. ${originalInvoice.cbteTipo}-${originalInvoice.puntoVenta}-${originalInvoice.cbteNumero}) | CAE: ${caeResult.cae}`,
+      );
+      return afipCreditNote;
     });
   }
 }

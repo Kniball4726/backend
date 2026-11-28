@@ -17,6 +17,7 @@ export const customersJsonSchema: CollectionDefinition = {
       ],
       properties: {
         _id: { bsonType: 'objectId' },
+        companyId: { bsonType: ['objectId', 'null'] },
         fullName: {
           bsonType: 'string',
           minLength: 2,
@@ -29,6 +30,17 @@ export const customersJsonSchema: CollectionDefinition = {
         branch: {
           enum: ['LOCALES', 'CARRERAS', null],
           description: 'Sucursal asignada al operador CRM que registró al cliente',
+        },
+        dni: { bsonType: ['string', 'null'] },
+        taxId: { bsonType: ['string', 'null'] },
+        ivaCondition: {
+          enum: [
+            'CONSUMIDOR_FINAL',
+            'MONOTRIBUTO',
+            'RESPONSABLE_INSCRIPTO',
+            'EXENTO',
+            null,
+          ],
         },
         activeDiscount: {
           bsonType: 'object',

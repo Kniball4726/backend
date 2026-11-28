@@ -9,6 +9,7 @@ import {
 import { SaleDocument } from '../schemas/sale.schema';
 
 export interface SaleInventoryMovementInput {
+  companyId?: Types.ObjectId | null;
   productId: Types.ObjectId;
   userId: Types.ObjectId;
   type: 'SALE' | 'RETURN';
@@ -35,6 +36,7 @@ export async function deductCartStockAndBuildLines(params: {
   productObjectIds: Types.ObjectId[];
   items: SaleLineItemInput[];
   cashierObjId: Types.ObjectId;
+  companyObjId?: Types.ObjectId | null;
   saleId: Types.ObjectId;
   receiptNumber: string;
   session: ClientSession;
@@ -44,6 +46,7 @@ export async function deductCartStockAndBuildLines(params: {
     productObjectIds,
     items,
     cashierObjId,
+    companyObjId,
     saleId,
     receiptNumber,
     session,
@@ -53,6 +56,7 @@ export async function deductCartStockAndBuildLines(params: {
     .find({
       _id: { $in: productObjectIds },
       isActive: true,
+      ...(companyObjId ? { companyId: companyObjId } : {}),
     })
     .session(session)
     .exec();
@@ -80,6 +84,7 @@ export async function deductCartStockAndBuildLines(params: {
           {
             _id: product._id,
             stock: { $gte: reqItem.quantity },
+            ...(companyObjId ? { companyId: companyObjId } : {}),
           },
           {
             $inc: { stock: -reqItem.quantity },
@@ -95,12 +100,14 @@ export async function deductCartStockAndBuildLines(params: {
         });
       }
 
+      const previousStock = updatedProduct.stock + reqItem.quantity;
       inventoryMovements.push({
+        ...(companyObjId ? { companyId: companyObjId } : {}),
         productId: product._id,
         userId: cashierObjId,
         type: 'SALE',
         quantityDelta: -reqItem.quantity,
-        previousStock: product.stock,
+        previousStock,
         newStock: updatedProduct.stock,
         referenceId: saleId,
         notes: `Venta POS ${receiptNumber}`,
@@ -127,7 +134,9 @@ export async function deductCartStockAndBuildLines(params: {
  */
 export async function restoreSaleStockAndBuildReturns(params: {
   productModel: Model<ProductDocument>;
-  sale: Pick<SaleDocument, '_id' | 'receiptNumber' | 'items'>;
+  sale: Pick<SaleDocument, '_id' | 'receiptNumber' | 'items'> & {
+    companyId?: Types.ObjectId | null;
+  };
   actorObjId: Types.ObjectId;
   reason?: string;
   session: ClientSession;
@@ -146,6 +155,7 @@ export async function restoreSaleStockAndBuildReturns(params: {
 
     if (updatedProd) {
       returnMovements.push({
+        ...(sale.companyId ? { companyId: sale.companyId } : {}),
         productId: item.productId,
         userId: actorObjId,
         type: 'RETURN',

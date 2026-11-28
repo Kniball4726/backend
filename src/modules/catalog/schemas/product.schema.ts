@@ -10,13 +10,16 @@ export type ProductDocument = HydratedDocument<Product>;
   versionKey: false,
 })
 export class Product {
+  @Prop({ type: Types.ObjectId, default: null, index: true })
+  companyId: Types.ObjectId | null;
+
   @Prop({ type: Number, default: null, index: true })
   externalId: number | null;
 
   @Prop({ type: Types.ObjectId, required: true, index: true })
   categoryId: Types.ObjectId;
 
-  @Prop({ required: true, unique: true, uppercase: true, trim: true })
+  @Prop({ required: true, uppercase: true, trim: true })
   sku: string;
 
   @Prop({ type: String, default: null, trim: true })
@@ -34,7 +37,7 @@ export class Product {
   @Prop({ required: true, min: 0, default: 0 })
   costCents: number;
 
-  @Prop({ required: true, min: 0, max: 10000, default: 1600 })
+  @Prop({ required: true, min: 0, max: 10000, default: 2100 })
   taxRateBasisPoints: number;
 
   @Prop({ required: true, default: true })
@@ -61,3 +64,4 @@ export class Product {
 }
 
 export const ProductSchema = SchemaFactory.createForClass(Product);
+ProductSchema.index({ companyId: 1, sku: 1 }, { unique: true });

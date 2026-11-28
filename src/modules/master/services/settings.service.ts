@@ -1,7 +1,8 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { InjectConnection } from '@nestjs/mongoose';
 import { Connection, Types } from 'mongoose';
 import { AuthenticatedUser } from '../../../common/enums/role.enum';
+import { decryptIntegrationSecrets } from '../../../common/helpers/crypto.helper';
 import { getConnectedDb } from '../../../common/helpers/mongo.helper';
 import { COLLECTION_NAMES } from '../../../database/json-schemas/constants';
 import { UpdateSystemSettingsDto } from '../dto/master.dto';
@@ -20,7 +21,8 @@ export { AfipSettings, GlobalSystemSettings, MercadoPagoSettings };
 const SETTINGS_CACHE_TTL_MS = 30_000;
 
 @Injectable()
-export class SettingsService {
+export class SettingsService implements OnModuleInit {
+  private readonly logger = new Logger(SettingsService.name);
   private static cachedSettings: GlobalSystemSettings | null = null;
   private static cacheExpiresAt = 0;
   private static lastKillSwitchTimestampSec = 0;
@@ -29,6 +31,22 @@ export class SettingsService {
     @InjectConnection() private readonly connection: Connection,
     private readonly auditService: AuditService,
   ) {}
+
+  /**
+   * Hidrata la marca de Kill-Switch al iniciar el servidor (crítico tras reinicios en Render).
+   */
+  async onModuleInit(): Promise<void> {
+    if (!this.connection?.db) return;
+    try {
+      await this.getSettings(true);
+    } catch (err) {
+      this.logger.warn(
+        `No se pudo hidratar GLOBAL_CONFIG al inicio: ${
+          err instanceof Error ? err.message : err
+        }`,
+      );
+    }
+  }
 
   static getLastKillSwitchTimestampSec(): number {
     return SettingsService.lastKillSwitchTimestampSec;
@@ -59,7 +77,17 @@ export class SettingsService {
       .findOne({ key: 'GLOBAL_CONFIG' });
 
     const resolved: GlobalSystemSettings = doc
-      ? (doc as unknown as GlobalSystemSettings)
+      ? ({
+          ...(doc as unknown as GlobalSystemSettings),
+          afip: decryptIntegrationSecrets(
+            'afip',
+            (doc as unknown as GlobalSystemSettings).afip,
+          ),
+          mercadoPago: decryptIntegrationSecrets(
+            'mercadoPago',
+            (doc as unknown as GlobalSystemSettings).mercadoPago,
+          ),
+        } as GlobalSystemSettings)
       : createDefaultGlobalSettings();
 
     if (resolved.lastKillSwitchAt) {
@@ -116,7 +144,10 @@ export class SettingsService {
 
   /**
    * Resuelve la configuración de integración ('afip' o 'mercadoPago') para una empresa
-   * específica y, si no tiene override propio, hace fallback a GLOBAL_CONFIG.
+   * específica con aislamiento estricto multi-tenant:
+   * - Si se indica un `companyId` de empresa secundaria (no default) y NO tiene configuración propia,
+   *   devuelve `null` (nunca filtra credenciales de la empresa default).
+   * - Solo usa `GLOBAL_CONFIG` si no se especificó empresa o si corresponde a la empresa default.
    */
   async resolveIntegrationSettings<K extends 'afip' | 'mercadoPago'>(
     key: K,
@@ -127,13 +158,20 @@ export class SettingsService {
         .collection(COLLECTION_NAMES.COMPANIES)
         .findOne({ _id: new Types.ObjectId(companyId) });
       if (company?.[key]) {
-        return company[key] as NonNullable<GlobalSystemSettings[K]>;
+        return decryptIntegrationSecrets(
+          key,
+          company[key] as NonNullable<GlobalSystemSettings[K]>,
+        );
+      }
+      if (company && !company.isDefault) {
+        return null;
       }
     }
     const globalSettings = await this.getSettings();
-    return (globalSettings[key] ?? null) as NonNullable<
-      GlobalSystemSettings[K]
-    > | null;
+    return decryptIntegrationSecrets(
+      key,
+      (globalSettings[key] ?? null) as NonNullable<GlobalSystemSettings[K]> | null,
+    );
   }
 
   async revokeAllMobileSessions(actor: AuthenticatedUser) {

@@ -2,7 +2,10 @@ import { BadRequestException } from '@nestjs/common';
 import { AfipSettings } from '../../master/services/settings.service';
 import { SaleAfipInvoice } from '../../sales/schemas/sale.schema';
 import { AFIP_CBTE_TIPO, AFIP_DOC_TIPO } from '../afip.constants';
-import { AfipRequestCaeParams } from '../builders/afip-wsfe-soap.builder';
+import {
+  AfipAssociatedVoucher,
+  AfipRequestCaeParams,
+} from '../builders/afip-wsfe-soap.builder';
 import { WsaaAccessTicket } from '../builders/afip-wsaa-cms.helper';
 import { AfipCaeResult } from '../parsers/afip-wsfe-soap.parser';
 import {
@@ -40,6 +43,20 @@ export function resolveCbteTipo(
 }
 
 /**
+ * Resuelve el tipo de Nota de Crédito AFIP correspondiente a una factura emitida
+ * (1 Factura A -> 3 NC A; 6 Factura B -> 8 NC B; 11 Factura C -> 13 NC C).
+ */
+export function resolveCreditNoteCbteTipo(originalCbteTipo: number): number {
+  if (originalCbteTipo === AFIP_CBTE_TIPO.FACTURA_A) {
+    return AFIP_CBTE_TIPO.NOTA_CREDITO_A;
+  }
+  if (originalCbteTipo === AFIP_CBTE_TIPO.FACTURA_C) {
+    return AFIP_CBTE_TIPO.NOTA_CREDITO_C;
+  }
+  return AFIP_CBTE_TIPO.NOTA_CREDITO_B;
+}
+
+/**
  * Normaliza tipo y número de documento del receptor según normativa AFIP.
  */
 export function resolveRecipientDocument(options?: {
@@ -59,6 +76,29 @@ export function resolveRecipientDocument(options?: {
   }
 
   return { docTipo, docNro };
+}
+
+/**
+ * Valida reglas fiscales mínimas previas a llamar a WSFEv1
+ * (ej. Factura A exige CUIT receptor válido de 11 dígitos).
+ */
+export function assertValidRecipientForVoucher(params: {
+  cbteTipo: number;
+  docTipo: number;
+  docNro: string;
+}): void {
+  if (params.cbteTipo === AFIP_CBTE_TIPO.FACTURA_A) {
+    const cleaned = cleanCuit(params.docNro);
+    if (
+      params.docTipo !== AFIP_DOC_TIPO.CUIT ||
+      !cleaned ||
+      !validateCuit(cleaned)
+    ) {
+      throw new BadRequestException(
+        'Para emitir Factura A (Responsable Inscripto) es obligatorio indicar un CUIT receptor válido de 11 dígitos.',
+      );
+    }
+  }
 }
 
 /**
@@ -139,10 +179,20 @@ export function buildRequestCaeParams(params: {
   docNro: string;
   cbteNumero: number;
   condicionIva?: string | null;
+  cbtesAsoc?: AfipAssociatedVoucher[];
   now: Date;
 }): AfipRequestCaeParams {
-  const { config, ticket, sale, cbteTipo, docTipo, docNro, cbteNumero, now } =
-    params;
+  const {
+    config,
+    ticket,
+    sale,
+    cbteTipo,
+    docTipo,
+    docNro,
+    cbteNumero,
+    cbtesAsoc,
+    now,
+  } = params;
   const amounts = calculateAfipAmounts({
     totalCents: Number(sale.totalCents) || 0,
     taxCents: Number(sale.taxCents) || 0,
@@ -167,6 +217,7 @@ export function buildRequestCaeParams(params: {
       docTipo,
       condicionIva: params.condicionIva,
     }),
+    ...(cbtesAsoc && cbtesAsoc.length > 0 ? { cbtesAsoc } : {}),
     ...amounts,
   };
 }

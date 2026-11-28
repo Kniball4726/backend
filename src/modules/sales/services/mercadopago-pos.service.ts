@@ -2,8 +2,13 @@ import {
   BadRequestException,
   Injectable,
   Logger,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { InjectConnection } from '@nestjs/mongoose';
+import { Connection, Types } from 'mongoose';
+import { generateQrDataUri } from '../../../common/helpers/qr-svg.helper';
+import { COLLECTION_NAMES } from '../../../database/json-schemas/constants';
 import { MercadoPagoSettings, SettingsService } from '../../master/services/settings.service';
 
 export interface CreateQrOrderParams {
@@ -25,11 +30,115 @@ export interface QrOrderResult {
   status: 'pending' | 'approved' | 'rejected' | 'disabled';
 }
 
+export interface ApprovedWebhookPayment {
+  paymentId: string;
+  externalReference: string;
+  status: string;
+  paymentMethodId?: string;
+  amount?: number;
+  dateApproved?: string;
+  recordedAt: number;
+}
+
 @Injectable()
 export class MercadoPagoPosService {
   private readonly logger = new Logger(MercadoPagoPosService.name);
+  private readonly confirmedPayments = new Map<string, ApprovedWebhookPayment>();
 
-  constructor(private readonly settingsService: SettingsService) {}
+  constructor(
+    private readonly settingsService: SettingsService,
+    @Optional() @InjectConnection() private readonly connection?: Connection,
+  ) {}
+
+  private async resolveBrandDescriptor(companyId?: string | null): Promise<{
+    brandName: string;
+    statementDescriptor: string;
+  }> {
+    let brandName = 'JustiMobile';
+    if (this.connection?.db) {
+      try {
+        if (companyId && Types.ObjectId.isValid(companyId)) {
+          const company = await this.connection.db
+            .collection(COLLECTION_NAMES.COMPANIES)
+            .findOne(
+              { _id: new Types.ObjectId(companyId) },
+              { projection: { name: 1, legalName: 1 } },
+            );
+          if (company?.name) brandName = String(company.name);
+        } else if (typeof this.settingsService.getSettings === 'function') {
+          const settings = await this.settingsService.getSettings();
+          if (settings?.businessName) brandName = settings.businessName;
+        }
+      } catch {
+        // Fallback silencioso a marca default
+      }
+    }
+    const statementDescriptor =
+      brandName
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^A-Za-z0-9 ]/g, '')
+        .trim()
+        .toUpperCase()
+        .slice(0, 13) || 'JUSTIMOBILE';
+
+    return { brandName, statementDescriptor };
+  }
+
+  private pruneConfirmedPayments(): void {
+    const cutoff = Date.now() - 60 * 60 * 1000;
+    for (const [ref, rec] of this.confirmedPayments.entries()) {
+      if (rec.recordedAt < cutoff) this.confirmedPayments.delete(ref);
+    }
+  }
+
+  /**
+   * Procesa una notificación Webhook verificada consultando el pago real en Mercado Pago
+   * y almacenándolo en caché local para confirmación instantánea del POS.
+   */
+  async processWebhookPayment(
+    paymentId: string,
+    companyId?: string | null,
+  ): Promise<ApprovedWebhookPayment | null> {
+    const mp = await this.resolveMpSettings(companyId);
+    if (!mp?.accessToken) return null;
+
+    try {
+      const res = await this.fetchWithTimeout(
+        `https://api.mercadopago.com/v1/payments/${encodeURIComponent(paymentId)}`,
+        {
+          headers: { Authorization: `Bearer ${mp.accessToken.trim()}` },
+        },
+        10_000,
+      );
+      if (!res.ok) return null;
+      const payment = await res.json().catch(() => null);
+      if (!payment || !payment.external_reference) return null;
+
+      this.pruneConfirmedPayments();
+      const record: ApprovedWebhookPayment = {
+        paymentId: String(payment.id),
+        externalReference: String(payment.external_reference),
+        status: String(payment.status || 'pending'),
+        paymentMethodId: payment.payment_method_id,
+        amount: payment.transaction_amount,
+        dateApproved: payment.date_approved,
+        recordedAt: Date.now(),
+      };
+
+      if (record.status === 'approved') {
+        this.confirmedPayments.set(record.externalReference, record);
+      }
+      return record;
+    } catch (err) {
+      this.logger.warn(
+        `Error consultando pago Webhook MP (${paymentId}): ${
+          err instanceof Error ? err.message : err
+        }`,
+      );
+      return null;
+    }
+  }
 
   private async resolveMpSettings(
     companyId?: string | null,
@@ -74,18 +183,22 @@ export class MercadoPagoPosService {
       process.env.MERCADOPAGO_WEBHOOK_URL ||
       'https://justimobileapi.onrender.com/api/v1/sales/mercadopago/webhook';
 
+    const { brandName, statementDescriptor } = await this.resolveBrandDescriptor(
+      params.companyId,
+    );
+
     try {
       const preferencePayload = {
         items: [
           {
-            title: params.title || 'Compra JustiMobile Suplementos',
+            title: params.title || `Compra ${brandName}`,
             quantity: 1,
             currency_id: 'ARS',
             unit_price: Number(params.totalPesos.toFixed(2)),
           },
         ],
         external_reference: params.externalReference,
-        statement_descriptor: 'JUSTIMOBILE',
+        statement_descriptor: statementDescriptor,
         notification_url: notificationUrl,
         metadata: {
           branch: params.cashierBranch || 'LOCALES',
@@ -123,9 +236,8 @@ export class MercadoPagoPosService {
           ? data.sandbox_init_point
           : data.init_point;
 
-      const qrImageUrl = `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(
-        targetUrl,
-      )}`;
+      // QR generado 100% localmente en SVG Data URI (sin depender de api.qrserver.com)
+      const qrImageUrl = generateQrDataUri(targetUrl);
 
       return {
         isAvailable: true,
@@ -149,6 +261,19 @@ export class MercadoPagoPosService {
     externalReference: string,
     companyId?: string | null,
   ) {
+    // 1. Si ya llegó confirmación verificada vía Webhook IPN, responder al instante
+    const cached = this.confirmedPayments.get(externalReference);
+    if (cached && cached.status === 'approved') {
+      return {
+        isPaid: true,
+        status: 'approved',
+        paymentId: cached.paymentId,
+        paymentMethodId: cached.paymentMethodId,
+        amount: cached.amount,
+        dateApproved: cached.dateApproved,
+      };
+    }
+
     const mp = await this.resolveMpSettings(companyId);
 
     if (!mp || !mp.accessToken) {

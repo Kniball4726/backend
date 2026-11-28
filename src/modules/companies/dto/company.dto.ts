@@ -36,6 +36,8 @@ export class CreateCompanyDto extends createZodDto(CreateCompanySchema) {}
 
 export const UpdateCompanySchema = CreateCompanySchema.partial().extend({
   status: CompanyStatusEnum.optional(),
+  posPaused: z.boolean().optional(),
+  posPausedReason: z.string().trim().max(200).nullish(),
 });
 
 export class UpdateCompanyDto extends createZodDto(UpdateCompanySchema) {}

@@ -1,9 +1,22 @@
+import {
+  BadRequestException,
+  NotFoundException,
+} from '@nestjs/common';
+import * as forge from 'node-forge';
 import { Types } from 'mongoose';
 import { UserRole } from '../../common/enums/role.enum';
+import {
+  decryptSecret,
+  encryptSecret,
+  isEncryptedSecret,
+} from '../../common/helpers/crypto.helper';
+import { inspectX509Certificate } from './domain/afip-secrets.mapper';
 import { AfipMasterService } from './services/afip-master.service';
 import { ApiKeysService } from './services/api-keys.service';
+import { AuditService } from './services/audit.service';
 import { MercadoPagoMasterService } from './services/mercadopago-master.service';
 import { SettingsService } from './services/settings.service';
+import { WebhooksService } from './services/webhooks.service';
 
 describe('Master Module (ApiKeysService & Security)', () => {
   let apiKeysService: ApiKeysService;
@@ -162,12 +175,18 @@ describe('Master Module (ApiKeysService & Security)', () => {
         expect.objectContaining({
           $set: expect.objectContaining({
             mercadoPago: expect.objectContaining({
-              accessToken: 'APP_USR-9876543210-abcdef-1234',
               posId: 'SUCURSAL_LOCALES_2',
             }),
           }),
         }),
         { upsert: true },
+      );
+
+      // El Access Token persistido en MongoDB debe estar cifrado en reposo (AES-256-GCM) y descifrar al original
+      const persistedMp = mockSettingsCol.updateOne.mock.calls[0][1].$set.mercadoPago;
+      expect(isEncryptedSecret(persistedMp.accessToken)).toBe(true);
+      expect(decryptSecret(persistedMp.accessToken)).toBe(
+        'APP_USR-9876543210-abcdef-1234',
       );
 
       expect(mockAuditService.recordAuditLog).toHaveBeenCalledWith(
@@ -436,6 +455,305 @@ describe('Master Module (ApiKeysService & Security)', () => {
       expect(cached.mercadoPago).toEqual(existingDoc.mercadoPago);
       expect(cached.afip).toEqual(existingDoc.afip);
       SettingsService.resetCacheForTesting();
+    });
+
+    it('NO debe filtrar credenciales GLOBAL_CONFIG a una empresa secundaria (aislamiento multi-tenant estricto)', async () => {
+      SettingsService.resetCacheForTesting();
+      const secondaryCompanyId = new Types.ObjectId();
+      const mockCompaniesCol = {
+        findOne: jest.fn().mockResolvedValue({
+          _id: secondaryCompanyId,
+          name: 'Empresa Secundaria',
+          isDefault: false,
+          afip: null,
+          mercadoPago: null,
+        }),
+      };
+      const mockSettingsCol = {
+        findOne: jest.fn().mockResolvedValue({
+          key: 'GLOBAL_CONFIG',
+          afip: { isEnabled: true, cuit: '20301234563' },
+          mercadoPago: { isEnabled: true, accessToken: 'APP_USR-DEFAULT-SECRET' },
+        }),
+      };
+      const mockDb = {
+        collection: jest.fn((name: string) =>
+          name === 'companies' ? mockCompaniesCol : mockSettingsCol,
+        ),
+      };
+
+      const settingsService = new SettingsService(
+        { db: mockDb } as any,
+        mockAuditService,
+      );
+
+      const resolvedAfip = await settingsService.resolveIntegrationSettings(
+        'afip',
+        secondaryCompanyId.toString(),
+      );
+      const resolvedMp = await settingsService.resolveIntegrationSettings(
+        'mercadoPago',
+        secondaryCompanyId.toString(),
+      );
+
+      expect(resolvedAfip).toBeNull();
+      expect(resolvedMp).toBeNull();
+      SettingsService.resetCacheForTesting();
+    });
+  });
+
+  describe('WebhooksService (Anti-SSRF y Enmascaramiento de Secretos)', () => {
+    it('debe rechazar URLs internas/privadas (anti-SSRF) y enmascarar signingSecret en listWebhooks', async () => {
+      const inserted: any[] = [];
+      const mockWebhooksCol = {
+        insertOne: jest.fn().mockImplementation(async (doc) => {
+          inserted.push(doc);
+          return { acknowledged: true };
+        }),
+        find: jest.fn().mockReturnValue({
+          sort: () => ({
+            toArray: async () => inserted,
+          }),
+        }),
+      };
+      const service = new WebhooksService(
+        { db: { collection: jest.fn().mockReturnValue(mockWebhooksCol) } } as any,
+        mockAuditService,
+      );
+      const actor = {
+        sub: new Types.ObjectId().toString(),
+        email: 'master@justimobile.com',
+        fullName: 'Master',
+        role: UserRole.MASTER,
+      };
+
+      await expect(
+        service.createWebhook(
+          {
+            name: 'SSRF Metadata',
+            targetUrl: 'http://169.254.169.254/latest/meta-data',
+            events: ['sale.completed'],
+          },
+          actor,
+        ),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(
+        service.createWebhook(
+          {
+            name: 'SSRF Localhost',
+            targetUrl: 'http://127.0.0.1:3000/internal',
+            events: ['sale.completed'],
+          },
+          actor,
+        ),
+      ).rejects.toThrow(BadRequestException);
+
+      const created = await service.createWebhook(
+        {
+          name: 'ERP Externo',
+          targetUrl: 'https://erp.ejemplo.com/hooks/justimobile',
+          events: ['sale.completed'],
+        },
+        actor,
+      );
+
+      expect(created.signingSecret).toMatch(/^whsec_/);
+      expect(isEncryptedSecret(inserted[0].signingSecret)).toBe(true);
+
+      const listed = await service.listWebhooks();
+      expect(listed[0].signingSecret).toContain('****');
+      expect(listed[0].signingSecret).not.toBe(created.signingSecret);
+    });
+
+    it('debe filtrar dispatchWebhookEvent por companyId del evento sin cruzar webhooks de otra empresa', async () => {
+      const companyA = new Types.ObjectId();
+      const companyB = new Types.ObjectId();
+      const findMock = jest.fn().mockReturnValue({
+        toArray: jest.fn().mockResolvedValue([]),
+      });
+      const service = new WebhooksService(
+        { db: { collection: jest.fn().mockReturnValue({ find: findMock }) } } as any,
+        mockAuditService,
+      );
+
+      await service.dispatchWebhookEvent(
+        'sale.completed',
+        { _id: new Types.ObjectId(), companyId: companyA },
+        companyA.toString(),
+      );
+
+      expect(findMock).toHaveBeenCalledWith({
+        isActive: true,
+        events: 'sale.completed',
+        $or: [
+          { companyId: companyA },
+          { companyId: null },
+          { companyId: { $exists: false } },
+        ],
+      });
+      expect(findMock.mock.calls[0][0].$or).not.toContainEqual({
+        companyId: companyB,
+      });
+    });
+
+    it('AuditService debe guardar y filtrar registros por companyId', async () => {
+      const companyId = new Types.ObjectId();
+      const insertOne = jest.fn().mockResolvedValue({ acknowledged: true });
+      const find = jest.fn().mockReturnValue({
+        sort: () => ({
+          limit: () => ({
+            toArray: async () => [],
+          }),
+        }),
+      });
+      const auditService = new AuditService({
+        db: { collection: jest.fn().mockReturnValue({ insertOne, find }) },
+      } as any);
+
+      await auditService.recordAuditLog({
+        action: 'SALE_CANCELLED',
+        actor: {
+          sub: new Types.ObjectId().toString(),
+          email: 'admin@empresa.com',
+          fullName: 'Admin',
+          role: UserRole.ADMIN,
+          companyId: companyId.toString(),
+        },
+        targetCollection: 'sales',
+        targetId: 'sale-1',
+      });
+
+      expect(insertOne).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'SALE_CANCELLED',
+          companyId,
+        }),
+      );
+
+      await auditService.listAuditLogs(50, companyId.toString(), 'SALE_CANCELLED');
+      expect(find).toHaveBeenCalledWith({
+        companyId,
+        action: 'SALE_CANCELLED',
+      });
+    });
+
+    it('inspectX509Certificate debe extraer vigencia, días restantes y vencimiento usando node-forge', () => {
+      const keys = forge.pki.rsa.generateKeyPair(512);
+      const createPem = (daysOffset: number) => {
+        const cert = forge.pki.createCertificate();
+        cert.publicKey = keys.publicKey;
+        cert.serialNumber = '01';
+        cert.validity.notBefore = new Date(Date.now() - 86_400_000 * 10);
+        cert.validity.notAfter = new Date(Date.now() + 86_400_000 * daysOffset);
+        const attrs = [{ name: 'commonName', value: 'JustiMobile Test' }];
+        cert.setSubject(attrs);
+        cert.setIssuer(attrs);
+        cert.sign(keys.privateKey);
+        return forge.pki.certificateToPem(cert);
+      };
+
+      const validStatus = inspectX509Certificate(createPem(60));
+      expect(validStatus).not.toBeNull();
+      expect(validStatus!.isExpired).toBe(false);
+      expect(validStatus!.daysRemaining).toBeGreaterThanOrEqual(59);
+      expect(validStatus!.subjectCn).toBe('JustiMobile Test');
+
+      const expiredStatus = inspectX509Certificate(createPem(-2));
+      expect(expiredStatus).not.toBeNull();
+      expect(expiredStatus!.isExpired).toBe(true);
+
+      expect(inspectX509Certificate('no-pem')).toBeNull();
+    });
+  });
+
+  describe('Webhooks Salientes y Prueba Manual (WebhooksService)', () => {
+    const actor = {
+      sub: new Types.ObjectId().toString(),
+      email: 'master@justimobile.com',
+      fullName: 'Master User',
+      role: UserRole.MASTER,
+    };
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('debe rechazar testWebhook con un ID inválido', async () => {
+      const webhooksService = new WebhooksService(
+        { db: { collection: jest.fn() } } as any,
+        { recordAuditLog: jest.fn() } as any,
+      );
+
+      await expect(
+        webhooksService.testWebhook('not-an-objectid', actor),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('debe lanzar NotFoundException si el webhook a probar no existe', async () => {
+      const webhooksCol = { findOne: jest.fn().mockResolvedValue(null) };
+      const webhooksService = new WebhooksService(
+        { db: { collection: jest.fn().mockReturnValue(webhooksCol) } } as any,
+        { recordAuditLog: jest.fn() } as any,
+      );
+
+      await expect(
+        webhooksService.testWebhook(new Types.ObjectId().toString(), actor),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('debe enviar evento firmado webhook.test, registrar lastStatusCode y devolver delivered: true', async () => {
+      const webhookId = new Types.ObjectId();
+      const webhooksCol = {
+        findOne: jest.fn().mockResolvedValue({
+          _id: webhookId,
+          name: 'ERP Ventas',
+          targetUrl: 'https://erp.ejemplo.com/hooks',
+          signingSecret: encryptSecret('whsec_test_1234567890'),
+          events: ['sale.completed'],
+          isActive: true,
+        }),
+        updateOne: jest.fn().mockResolvedValue({ acknowledged: true }),
+      };
+      const auditSvc = { recordAuditLog: jest.fn().mockResolvedValue(undefined) };
+      const webhooksService = new WebhooksService(
+        { db: { collection: jest.fn().mockReturnValue(webhooksCol) } } as any,
+        auditSvc as any,
+      );
+
+      const fetchSpy = jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue({ ok: true, status: 202 } as Response);
+
+      const res = await webhooksService.testWebhook(webhookId.toString(), actor);
+
+      expect(res.id).toBe(webhookId.toString());
+      expect(res.delivered).toBe(true);
+      expect(res.statusCode).toBe(202);
+      expect(res.error).toBeNull();
+      expect(fetchSpy).toHaveBeenCalledWith(
+        'https://erp.ejemplo.com/hooks',
+        expect.objectContaining({
+          method: 'POST',
+          headers: expect.objectContaining({
+            'X-JustiMobile-Event': 'webhook.test',
+            'X-JustiMobile-Signature': expect.stringMatching(/^sha256=[0-9a-f]{64}$/),
+          }),
+        }),
+      );
+      expect(webhooksCol.updateOne).toHaveBeenCalledWith(
+        { _id: webhookId },
+        expect.objectContaining({
+          $set: expect.objectContaining({
+            lastStatusCode: 202,
+            lastError: null,
+            lastTriggeredAt: expect.any(Date),
+          }),
+        }),
+      );
+      expect(auditSvc.recordAuditLog).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'WEBHOOK_TESTED' }),
+      );
     });
   });
 });

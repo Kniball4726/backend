@@ -8,6 +8,13 @@ import { z } from 'zod';
  * - discountPercentage (Descuento % de 1 uso)
  * La fecha y hora se registran automáticamente en el servidor.
  */
+export const IvaConditionEnum = z.enum([
+  'CONSUMIDOR_FINAL',
+  'MONOTRIBUTO',
+  'RESPONSABLE_INSCRIPTO',
+  'EXENTO',
+]);
+
 export const CreateOrLoadCustomerSchema = z.object({
   fullName: z
     .string()
@@ -23,6 +30,10 @@ export const CreateOrLoadCustomerSchema = z.object({
     .int('El porcentaje de descuento debe ser un número entero')
     .min(0, 'El descuento mínimo es 0%')
     .max(100, 'El descuento máximo es 100%'),
+  branch: z.enum(['LOCALES', 'CARRERAS']).optional(),
+  dni: z.string().trim().max(20).nullish(),
+  taxId: z.string().trim().max(20).nullish(),
+  ivaCondition: IvaConditionEnum.optional(),
 });
 
 export class CreateOrLoadCustomerDto extends createZodDto(
@@ -35,6 +46,9 @@ export const AssignDiscountSchema = z.object({
     .int('El porcentaje de descuento debe ser un número entero')
     .min(1, 'El descuento a cargar debe ser entre 1% y 100%')
     .max(100, 'El descuento máximo es 100%'),
+  dni: z.string().trim().max(20).nullish(),
+  taxId: z.string().trim().max(20).nullish(),
+  ivaCondition: IvaConditionEnum.optional(),
 });
 
 export class AssignDiscountDto extends createZodDto(AssignDiscountSchema) {}

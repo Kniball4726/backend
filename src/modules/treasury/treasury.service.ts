@@ -44,8 +44,15 @@ export class TreasuryService {
     branch?: string,
     status?: 'ABIERTA' | 'CERRADA',
     targetUserId?: string,
+    options?: { from?: string; to?: string; page?: number; limit?: number },
   ) {
-    return this.registersService.listRegisters(user, branch, status, targetUserId);
+    return this.registersService.listRegisters(
+      user,
+      branch,
+      status,
+      targetUserId,
+      options,
+    );
   }
 
   openRegister(dto: OpenRegisterDto, user: AuthenticatedUser) {
@@ -79,18 +86,25 @@ export class TreasuryService {
     cashierId: string,
     branch = 'LOCALES',
     session?: ClientSession,
+    companyId?: string | null,
   ): Promise<void> {
     return this.registersService.adjustOpenRegisterBalanceInTransaction(
       deltaCents,
       cashierId,
       branch,
       session,
+      companyId,
     );
   }
 
   // --- Movimientos y Gastos de Caja ---
-  listOperations(user: AuthenticatedUser, branch?: string, limit = 50) {
-    return this.operationsService.listOperations(user, branch, limit);
+  listOperations(
+    user: AuthenticatedUser,
+    branch?: string,
+    limit = 50,
+    options?: { from?: string; to?: string; page?: number },
+  ) {
+    return this.operationsService.listOperations(user, branch, limit, options);
   }
 
   createOperation(dto: CreateCashOperationDto, user: AuthenticatedUser) {

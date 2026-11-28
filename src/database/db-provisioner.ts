@@ -42,6 +42,22 @@ export async function provisionMongoDatabase(
     }
   }
 
+  const legacyGlobalIndexes: Array<{ collection: string; indexName: string }> = [
+    { collection: 'users', indexName: 'idx_users_role_active' },
+    { collection: 'categories', indexName: 'slug_1' },
+    { collection: 'products', indexName: 'sku_1' },
+    { collection: 'customers', indexName: 'email_1' },
+  ];
+
+  for (const legacy of legacyGlobalIndexes) {
+    if (existingNames.has(legacy.collection)) {
+      await db
+        .collection(legacy.collection)
+        .dropIndex(legacy.indexName)
+        .catch(() => undefined);
+    }
+  }
+
   for (const idx of MONGO_COLLECTION_INDEXES) {
     try {
       await db.collection(idx.collection).createIndex(idx.key, idx.options);

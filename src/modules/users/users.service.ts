@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
@@ -12,6 +13,8 @@ import {
   BranchName,
   UserRole,
 } from '../../common/enums/role.enum';
+import { assertSameTenant } from '../../common/helpers/tenant.helper';
+import { AuditService } from '../master/services/audit.service';
 import {
   assertCanCreateRole,
   assertCanManageUserRole,
@@ -36,6 +39,7 @@ export class UsersService {
   constructor(
     @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
     @Optional() @InjectConnection() private readonly connection?: Connection,
+    @Optional() private readonly auditService?: AuditService,
   ) {}
 
   async create(dto: CreateUserDto, requester?: AuthenticatedUser | UserRole) {
@@ -78,11 +82,14 @@ export class UsersService {
   async assignBranch(
     userId: string,
     branch: BranchName,
-    requesterRole?: UserRole,
+    requester?: AuthenticatedUser | UserRole,
   ): Promise<UserSummary> {
     if (!Types.ObjectId.isValid(userId)) {
       throw new NotFoundException('ID de usuario inválido');
     }
+
+    const { role: requesterRole, user: requesterUser, isMaster } =
+      normalizeUserRequester(requester);
 
     const existing = await this.userModel.findById(userId).lean();
     if (!existing) {
@@ -90,6 +97,11 @@ export class UsersService {
     }
 
     assertCanManageUserRole(existing.role, requesterRole);
+    assertSameTenant(
+      existing.companyId,
+      requesterUser,
+      'No tienes permiso para modificar operadores de otra empresa.',
+    );
 
     const updated = await this.userModel
       .findByIdAndUpdate(userId, { $set: { branch } }, { new: true })
@@ -99,10 +111,121 @@ export class UsersService {
       throw new NotFoundException('Usuario no encontrado');
     }
 
-    return formatUserSummary(
-      updated as unknown as RawUserRecord,
-      requesterRole === UserRole.MASTER,
+    return formatUserSummary(updated as unknown as RawUserRecord, isMaster);
+  }
+
+  async updateStatus(
+    userId: string,
+    isActive: boolean,
+    requester?: AuthenticatedUser | UserRole,
+  ): Promise<UserSummary> {
+    if (!Types.ObjectId.isValid(userId)) {
+      throw new NotFoundException('ID de usuario inválido');
+    }
+
+    const { role: requesterRole, user: requesterUser, isMaster } =
+      normalizeUserRequester(requester);
+
+    if (requesterUser?.sub === userId && !isActive) {
+      throw new BadRequestException(
+        'No puedes desactivar tu propia cuenta de usuario activa.',
+      );
+    }
+
+    const existing = await this.userModel.findById(userId).lean();
+    if (!existing) {
+      throw new NotFoundException('Usuario no encontrado');
+    }
+
+    assertCanManageUserRole(existing.role, requesterRole);
+    assertSameTenant(
+      existing.companyId,
+      requesterUser,
+      'No tienes permiso para modificar operadores de otra empresa.',
     );
+
+    const updateSet: Record<string, unknown> = { isActive };
+    if (!isActive) {
+      updateSet.refreshTokenHash = null;
+    }
+
+    const updated = await this.userModel
+      .findByIdAndUpdate(userId, { $set: updateSet }, { new: true })
+      .select('-passwordHash -refreshTokenHash')
+      .lean();
+    if (!updated) {
+      throw new NotFoundException('Usuario no encontrado');
+    }
+
+    if (requesterUser) {
+      await this.auditService?.recordAuditLog({
+        action: isActive ? 'USER_ACTIVATED' : 'USER_DEACTIVATED',
+        actor: requesterUser,
+        targetCollection: 'users',
+        targetId: userId,
+        companyId: existing.companyId ? String(existing.companyId) : null,
+        metadata: { targetEmail: existing.email, isActive },
+      });
+    }
+
+    return formatUserSummary(updated as unknown as RawUserRecord, isMaster);
+  }
+
+  async resetPassword(
+    userId: string,
+    newPassword: string,
+    requester?: AuthenticatedUser | UserRole,
+  ): Promise<{ updated: boolean }> {
+    if (!Types.ObjectId.isValid(userId)) {
+      throw new NotFoundException('ID de usuario inválido');
+    }
+
+    const { role: requesterRole, user: requesterUser } =
+      normalizeUserRequester(requester);
+
+    const existing = await this.userModel.findById(userId).lean();
+    if (!existing) {
+      throw new NotFoundException('Usuario no encontrado');
+    }
+
+    assertCanManageUserRole(existing.role, requesterRole);
+    assertSameTenant(
+      existing.companyId,
+      requesterUser,
+      'No tienes permiso para restablecer la clave de un operador de otra empresa.',
+    );
+
+    const passwordHash = await bcrypt.hash(newPassword, 10);
+    await this.userModel
+      .findByIdAndUpdate(userId, {
+        $set: { passwordHash, refreshTokenHash: null },
+      })
+      .exec();
+
+    if (requesterUser) {
+      await this.auditService?.recordAuditLog({
+        action: 'USER_PASSWORD_RESET',
+        actor: requesterUser,
+        targetCollection: 'users',
+        targetId: userId,
+        companyId: existing.companyId ? String(existing.companyId) : null,
+        metadata: { targetEmail: existing.email },
+      });
+    }
+
+    return { updated: true };
+  }
+
+  async updatePasswordHash(
+    userId: string,
+    passwordHash: string,
+    refreshTokenHash: string | null = null,
+  ): Promise<void> {
+    await this.userModel
+      .findByIdAndUpdate(userId, {
+        $set: { passwordHash, refreshTokenHash },
+      })
+      .exec();
   }
 
   async findAll(

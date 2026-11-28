@@ -62,10 +62,13 @@ export const DiscountHistoryItemSchema =
   versionKey: false,
 })
 export class Customer {
+  @Prop({ type: Types.ObjectId, default: null, index: true })
+  companyId: Types.ObjectId | null;
+
   @Prop({ required: true, trim: true })
   fullName: string;
 
-  @Prop({ required: true, unique: true, lowercase: true, trim: true })
+  @Prop({ required: true, lowercase: true, trim: true })
   email: string;
 
   @Prop({
@@ -74,6 +77,28 @@ export class Customer {
     default: 'LOCALES',
   })
   branch: 'LOCALES' | 'CARRERAS';
+
+  @Prop({ type: String, trim: true, default: null })
+  dni: string | null;
+
+  @Prop({ type: String, trim: true, default: null })
+  taxId: string | null;
+
+  @Prop({
+    type: String,
+    enum: [
+      'CONSUMIDOR_FINAL',
+      'MONOTRIBUTO',
+      'RESPONSABLE_INSCRIPTO',
+      'EXENTO',
+    ],
+    default: 'CONSUMIDOR_FINAL',
+  })
+  ivaCondition:
+    | 'CONSUMIDOR_FINAL'
+    | 'MONOTRIBUTO'
+    | 'RESPONSABLE_INSCRIPTO'
+    | 'EXENTO';
 
   @Prop({ type: ActiveDiscountSchema, required: true })
   activeDiscount: ActiveDiscount;
@@ -89,3 +114,4 @@ export class Customer {
 }
 
 export const CustomerSchema = SchemaFactory.createForClass(Customer);
+CustomerSchema.index({ companyId: 1, email: 1 }, { unique: true });

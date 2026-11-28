@@ -23,6 +23,8 @@ export const salesJsonSchema: CollectionDefinition = {
       ],
       properties: {
         _id: { bsonType: 'objectId' },
+        companyId: { bsonType: ['objectId', 'null'] },
+        branch: { enum: ['LOCALES', 'CARRERAS', null] },
         receiptNumber: { bsonType: 'string' },
         idempotencyKey: {
           bsonType: 'string',
@@ -105,6 +107,20 @@ export const salesJsonSchema: CollectionDefinition = {
         },
         status: { enum: ['COMPLETED', 'CANCELLED'] },
         afipInvoice: {
+          bsonType: ['object', 'null'],
+          properties: {
+            cae: { bsonType: 'string' },
+            caeVto: { bsonType: 'string' },
+            cbteTipo: { bsonType: ['int', 'long'] },
+            puntoVenta: { bsonType: ['int', 'long'] },
+            cbteNumero: { bsonType: ['int', 'long'] },
+            docTipo: { bsonType: ['int', 'long'] },
+            docNro: { bsonType: 'string' },
+            qrData: { bsonType: ['string', 'null'] },
+            emitidoAt: { bsonType: ['date', 'null'] },
+          },
+        },
+        afipCreditNote: {
           bsonType: ['object', 'null'],
           properties: {
             cae: { bsonType: 'string' },

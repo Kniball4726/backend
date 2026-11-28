@@ -2,6 +2,10 @@ import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { InjectConnection } from '@nestjs/mongoose';
 import { Connection, Types } from 'mongoose';
 import { AuthenticatedUser } from '../../../common/enums/role.enum';
+import {
+  applyTenantFilter,
+  parseCompanyObjectId,
+} from '../../../common/helpers/tenant.helper';
 import { COLLECTION_NAMES } from '../../../database/json-schemas/constants';
 
 @Injectable()
@@ -20,6 +24,7 @@ export class AuditService {
     actor: AuthenticatedUser;
     targetCollection?: string;
     targetId?: string;
+    companyId?: string | null;
     metadata?: Record<string, unknown>;
   }): Promise<void> {
     if (!this.connection.db) return;
@@ -31,8 +36,15 @@ export class AuditService {
       params.actor.sub ||
       'UNKNOWN_ACTOR';
 
+    const resolvedCompanyId =
+      params.companyId !== undefined
+        ? params.companyId
+        : params.actor.companyId ?? null;
+    const companyObjId = parseCompanyObjectId(resolvedCompanyId);
+
     await this.connection.db.collection(COLLECTION_NAMES.AUDIT_LOGS).insertOne({
       _id: new Types.ObjectId(),
+      companyId: companyObjId ?? null,
       action: params.action,
       actorType: params.actor.isApiKey ? 'API_KEY' : 'USER',
       actorIdentifier,
@@ -44,12 +56,21 @@ export class AuditService {
     });
   }
 
-  async listAuditLogs(limit = 100) {
+  async listAuditLogs(
+    limit = 100,
+    companyId?: string | null,
+    action?: string,
+  ) {
+    const filter: Record<string, unknown> = {};
+    applyTenantFilter(filter, companyId);
+    if (action && action.trim()) {
+      filter.action = action.trim();
+    }
     return this.db
       .collection(COLLECTION_NAMES.AUDIT_LOGS)
-      .find()
+      .find(filter)
       .sort({ createdAt: -1 })
-      .limit(Math.min(limit, 500))
+      .limit(Math.min(Math.max(1, limit || 100), 500))
       .toArray();
   }
 }

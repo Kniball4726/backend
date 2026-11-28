@@ -14,3 +14,13 @@ export const RefreshTokenSchema = z.object({
 });
 
 export class RefreshTokenDto extends createZodDto(RefreshTokenSchema) {}
+
+export const ChangePasswordSchema = z.object({
+  currentPassword: z.string().min(1, 'Contraseña actual obligatoria'),
+  newPassword: z
+    .string()
+    .min(8, 'La nueva contraseña debe tener al menos 8 caracteres')
+    .max(100, 'Contraseña demasiado larga'),
+});
+
+export class ChangePasswordDto extends createZodDto(ChangePasswordSchema) {}

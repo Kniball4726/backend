@@ -1,4 +1,9 @@
-import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
 import { Types } from 'mongoose';
 import { BranchName, UserRole } from '../../common/enums/role.enum';
 import { UsersService } from './users.service';
@@ -247,6 +252,125 @@ describe('Users Module (UsersService)', () => {
       expect(listForMaster).toHaveLength(1);
       expect(listForMaster[0].companyId).toBe(companyId.toString());
       expect(listForMaster[0].companyName).toBe('UltraTech Carreras');
+    });
+  });
+
+  describe('Aislamiento de sucursales, baja lógica y restablecimiento de clave', () => {
+    it('debe impedir que un ADMIN asigne sucursal a un operador de otra empresa', async () => {
+      const targetUserId = new Types.ObjectId().toString();
+      const companyA = new Types.ObjectId().toString();
+      const companyB = new Types.ObjectId().toString();
+
+      mockUserModel.findById.mockReturnValue({
+        lean: jest.fn().mockResolvedValue({
+          _id: new Types.ObjectId(targetUserId),
+          role: UserRole.CASHIER,
+          companyId: new Types.ObjectId(companyB),
+        }),
+      });
+
+      await expect(
+        usersService.assignBranch(targetUserId, BranchName.CARRERAS, {
+          sub: new Types.ObjectId().toString(),
+          email: 'admin@empresa-a.com',
+          fullName: 'Admin A',
+          role: UserRole.ADMIN,
+          branch: BranchName.LOCALES,
+          companyId: companyA,
+        }),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('debe impedir desactivar el propio usuario y revocar refreshTokenHash al dar de baja', async () => {
+      const adminId = new Types.ObjectId().toString();
+      const targetId = new Types.ObjectId().toString();
+      const companyId = new Types.ObjectId().toString();
+
+      const adminRequester = {
+        sub: adminId,
+        email: 'admin@empresa.com',
+        fullName: 'Admin',
+        role: UserRole.ADMIN,
+        branch: BranchName.LOCALES,
+        companyId,
+      };
+
+      await expect(
+        usersService.updateStatus(adminId, false, adminRequester),
+      ).rejects.toThrow(BadRequestException);
+
+      mockUserModel.findById.mockReturnValue({
+        lean: jest.fn().mockResolvedValue({
+          _id: new Types.ObjectId(targetId),
+          role: UserRole.CASHIER,
+          companyId: new Types.ObjectId(companyId),
+        }),
+      });
+      mockUserModel.findByIdAndUpdate.mockReturnValue({
+        select: jest.fn().mockReturnValue({
+          lean: jest.fn().mockResolvedValue({
+            _id: new Types.ObjectId(targetId),
+            email: 'cajero@empresa.com',
+            fullName: 'Cajero',
+            role: UserRole.CASHIER,
+            branch: BranchName.LOCALES,
+            isActive: false,
+            createdAt: new Date(),
+          }),
+        }),
+      });
+
+      const updated = await usersService.updateStatus(
+        targetId,
+        false,
+        adminRequester,
+      );
+      expect(updated.isActive).toBe(false);
+      expect(mockUserModel.findByIdAndUpdate).toHaveBeenCalledWith(
+        targetId,
+        { $set: { isActive: false, refreshTokenHash: null } },
+        { new: true },
+      );
+    });
+
+    it('debe hashear la nueva clave y revocar sesiones activas en resetPassword', async () => {
+      const targetId = new Types.ObjectId().toString();
+      const companyId = new Types.ObjectId().toString();
+
+      mockUserModel.findById.mockReturnValue({
+        lean: jest.fn().mockResolvedValue({
+          _id: new Types.ObjectId(targetId),
+          role: UserRole.CASHIER,
+          companyId: new Types.ObjectId(companyId),
+        }),
+      });
+      mockUserModel.findByIdAndUpdate.mockReturnValue({
+        exec: jest.fn().mockResolvedValue(undefined),
+      });
+
+      const result = await usersService.resetPassword(
+        targetId,
+        'NuevaClaveSegura123',
+        {
+          sub: new Types.ObjectId().toString(),
+          email: 'admin@empresa.com',
+          fullName: 'Admin',
+          role: UserRole.ADMIN,
+          branch: BranchName.LOCALES,
+          companyId,
+        },
+      );
+
+      expect(result.updated).toBe(true);
+      expect(mockUserModel.findByIdAndUpdate).toHaveBeenCalledWith(
+        targetId,
+        {
+          $set: {
+            passwordHash: expect.any(String),
+            refreshTokenHash: null,
+          },
+        },
+      );
     });
   });
 });

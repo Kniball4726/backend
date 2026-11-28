@@ -27,6 +27,7 @@ export interface SaleCustomerResolution {
 export async function resolvePreviewCustomerDiscount(
   dto: PreviewSaleDto,
   crmService: CrmService,
+  companyId?: string | null,
 ): Promise<{
   customerInfo: PreviewCustomerInfo | null;
   discountPercentageApplied: number;
@@ -37,7 +38,7 @@ export async function resolvePreviewCustomerDiscount(
   let customerInfo: PreviewCustomerInfo | null = null;
 
   if (dto.customerId) {
-    const customer = await crmService.findById(dto.customerId);
+    const customer = await crmService.findById(dto.customerId, companyId);
     const availablePct = customer.activeDiscount?.isAvailable
       ? customer.activeDiscount.percentage
       : 0;
@@ -72,8 +73,9 @@ export async function resolveSaleCustomerInTransaction(params: {
   receiptNumber: string;
   crmService: CrmService;
   session: ClientSession;
+  companyId?: string | null;
 }): Promise<SaleCustomerResolution> {
-  const { dto, receiptNumber, crmService, session } = params;
+  const { dto, receiptNumber, crmService, session, companyId } = params;
 
   let customerObjId: Types.ObjectId | null = null;
   let customerSnapshot: SaleCustomerResolution['customerSnapshot'] = null;
@@ -87,6 +89,7 @@ export async function resolveSaleCustomerInTransaction(params: {
         dto.customerId,
         receiptNumber,
         session,
+        companyId,
       );
       customerObjId = consumed.customerId;
       discountPercentageApplied = consumed.discountPercentage;
@@ -96,7 +99,7 @@ export async function resolveSaleCustomerInTransaction(params: {
         discountPercentageApplied: consumed.discountPercentage,
       };
     } else {
-      const customer = await crmService.findById(dto.customerId);
+      const customer = await crmService.findById(dto.customerId, companyId);
       customerObjId = new Types.ObjectId(customer._id.toString());
       customerSnapshot = {
         fullName: customer.fullName,

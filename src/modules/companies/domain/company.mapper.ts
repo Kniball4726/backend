@@ -24,6 +24,8 @@ export interface CompanyEntity {
   isDefault: boolean;
   afipEnabled: boolean;
   mercadoPagoEnabled: boolean;
+  posPaused?: boolean;
+  posPausedReason?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -69,6 +71,8 @@ export function mapDocToCompanyEntity(doc: any): CompanyEntity {
     isDefault: Boolean(doc.isDefault),
     afipEnabled: Boolean(doc.afipEnabled),
     mercadoPagoEnabled: Boolean(doc.mercadoPagoEnabled),
+    posPaused: Boolean(doc.posPaused),
+    posPausedReason: doc.posPausedReason || null,
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
   };
@@ -144,6 +148,8 @@ export function buildNewCompanyDoc(
     isDefault: false,
     afipEnabled: false,
     mercadoPagoEnabled: false,
+    posPaused: false,
+    posPausedReason: null,
     createdAt: now,
     updatedAt: now,
   };
@@ -196,6 +202,10 @@ export function buildCompanyUpdateFields(
   if (dto.phone !== undefined) updates.phone = dto.phone?.trim() || null;
   if (dto.email !== undefined) updates.email = dto.email?.trim() || null;
   if (dto.status !== undefined) updates.status = dto.status;
+  if (dto.posPaused !== undefined) updates.posPaused = dto.posPaused;
+  if (dto.posPausedReason !== undefined) {
+    updates.posPausedReason = dto.posPausedReason?.trim() || null;
+  }
   if (dto.branding !== undefined) {
     updates.branding = { ...existing.branding, ...dto.branding };
   }

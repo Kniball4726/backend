@@ -1,13 +1,19 @@
 import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { Types } from 'mongoose';
 import * as forge from 'node-forge';
+import {
+  decryptSecret,
+  isEncryptedSecret,
+} from '../../common/helpers/crypto.helper';
 import { AFIP_CBTE_TIPO, AFIP_DOC_TIPO, AFIP_URLS } from './afip.constants';
+import { buildRequestCaeBodyXml } from './builders/afip-wsfe-soap.builder';
 import {
   calculateAfipAmounts,
   resolveCondicionIvaReceptorId,
 } from './domain/afip-amounts.calculator';
 import { cleanCuit, validateCuit } from './domain/afip-cuit.validator';
 import { generateAfipQrPayload, generateAfipQrUrl } from './domain/afip-qr.generator';
+import { resolveCreditNoteCbteTipo } from './domain/afip-voucher.resolver';
 import { AfipInvoiceService } from './services/afip-invoice.service';
 import { AfipWsaaService, formatArgentinaIso } from './services/afip-wsaa.service';
 import { AfipWsfeService, formatArgentinaDateYmd } from './services/afip-wsfe.service';
@@ -221,15 +227,11 @@ describe('AFIP / ARCA Module', () => {
       );
       expect(t1.token).toBe('NEW_TOKEN');
       expect(t2.sign).toBe('NEW_SIGN');
-      expect(mockCol.updateOne).toHaveBeenCalledWith(
-        { key: 'GLOBAL_CONFIG' },
-        expect.objectContaining({
-          $set: expect.objectContaining({
-            'afip.wsaaToken': 'NEW_TOKEN',
-            'afip.wsaaSign': 'NEW_SIGN',
-          }),
-        }),
-      );
+      const persistedWsaa = mockCol.updateOne.mock.calls[0][1].$set;
+      expect(isEncryptedSecret(persistedWsaa['afip.wsaaToken'])).toBe(true);
+      expect(isEncryptedSecret(persistedWsaa['afip.wsaaSign'])).toBe(true);
+      expect(decryptSecret(persistedWsaa['afip.wsaaToken'])).toBe('NEW_TOKEN');
+      expect(decryptSecret(persistedWsaa['afip.wsaaSign'])).toBe('NEW_SIGN');
     });
 
     it('debe propagar SOAP Fault de WSAA como ServiceUnavailableException', async () => {
@@ -593,6 +595,146 @@ describe('AFIP / ARCA Module', () => {
 
       const res = await svc.emitElectronicInvoiceForSale(saleId.toString());
       expect(res).toBe(existing);
+      expect(mockWsaa.getAccessTicket).not.toHaveBeenCalled();
+    });
+
+    it('debe emitir Nota de Crédito electrónica (CbteTipo 3/8/13) con CbtesAsoc al anular factura previa', async () => {
+      expect(resolveCreditNoteCbteTipo(AFIP_CBTE_TIPO.FACTURA_A)).toBe(AFIP_CBTE_TIPO.NOTA_CREDITO_A);
+      expect(resolveCreditNoteCbteTipo(AFIP_CBTE_TIPO.FACTURA_B)).toBe(AFIP_CBTE_TIPO.NOTA_CREDITO_B);
+      expect(resolveCreditNoteCbteTipo(AFIP_CBTE_TIPO.FACTURA_C)).toBe(AFIP_CBTE_TIPO.NOTA_CREDITO_C);
+
+      const xmlWithAsoc = buildRequestCaeBodyXml({
+        isProduction: false,
+        token: 'TK',
+        sign: 'SG',
+        cuit: '20301234563',
+        puntoVenta: 3,
+        cbteTipo: AFIP_CBTE_TIPO.NOTA_CREDITO_B,
+        concepto: 1,
+        docTipo: 99,
+        docNro: '0',
+        cbteNumero: 12,
+        cbtesAsoc: [{ tipo: 6, ptoVta: 3, nro: 100, cuit: '20301234563' }],
+        impTotal: 1210,
+        impTotConc: 0,
+        impNeto: 1000,
+        impOpEx: 0,
+        impTrib: 0,
+        impIva: 210,
+        ivaItems: [{ id: 5, baseImp: 1000, importe: 210 }],
+      });
+      expect(xmlWithAsoc).toContain('<CbtesAsoc>');
+      expect(xmlWithAsoc).toContain('<Tipo>6</Tipo>');
+      expect(xmlWithAsoc).toContain('<Nro>100</Nro>');
+
+      const saleId = new Types.ObjectId();
+      const mockSalesCol = {
+        findOne: jest.fn().mockResolvedValue({
+          _id: saleId,
+          totalCents: 121000,
+          taxCents: 21000,
+          items: [{ taxRateBasisPoints: 2100, lineSubtotalCents: 100000 }],
+          afipInvoice: {
+            cae: '76450999888777',
+            caeVto: '20261130',
+            cbteTipo: AFIP_CBTE_TIPO.FACTURA_B,
+            puntoVenta: 3,
+            cbteNumero: 100,
+            docTipo: AFIP_DOC_TIPO.CONSUMIDOR_FINAL,
+            docNro: '0',
+          },
+          afipCreditNote: null,
+        }),
+        updateOne: jest.fn().mockResolvedValue({ acknowledged: true }),
+      };
+
+      const mockWsaa = {
+        getAccessTicket: jest.fn().mockResolvedValue({
+          token: 'WSAA_TK',
+          sign: 'WSAA_SG',
+          expiresAt: new Date(Date.now() + 3600_000),
+        }),
+      };
+      const mockWsfe = {
+        getLastAuthorizedVoucher: jest.fn().mockResolvedValue(11),
+        requestCae: jest.fn().mockResolvedValue({
+          cae: '76450111222333',
+          caeVto: '20261205',
+          cbteNumero: 12,
+          resultado: 'A',
+          observations: [],
+        }),
+      };
+
+      const svc = new AfipInvoiceService(
+        { db: { collection: jest.fn().mockReturnValue(mockSalesCol) } } as any,
+        {
+          resolveIntegrationSettings: jest.fn().mockResolvedValue({
+            isEnabled: true,
+            isProduction: false,
+            cuit: '20301234563',
+            puntoVenta: 3,
+            cert: 'CERT',
+            privateKey: 'KEY',
+            defaultConcepto: 1,
+            defaultCbteTipo: 6,
+          }),
+        } as any,
+        mockWsaa as any,
+        mockWsfe as any,
+      );
+
+      const nc = await svc.emitCreditNoteForSale(saleId.toString());
+      expect(mockWsfe.requestCae).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cbteTipo: AFIP_CBTE_TIPO.NOTA_CREDITO_B,
+          cbteNumero: 12,
+          cbtesAsoc: [{ tipo: 6, ptoVta: 3, nro: 100, cuit: '20301234563' }],
+        }),
+      );
+      expect(nc?.cbteTipo).toBe(AFIP_CBTE_TIPO.NOTA_CREDITO_B);
+      expect(nc?.cae).toBe('76450111222333');
+      expect(mockSalesCol.updateOne).toHaveBeenCalledWith(
+        { _id: saleId },
+        expect.objectContaining({
+          $set: expect.objectContaining({ afipCreditNote: nc }),
+        }),
+      );
+    });
+
+    it('debe rechazar Factura A sin CUIT receptor válido antes de llamar a AFIP', async () => {
+      const saleId = new Types.ObjectId();
+      const mockSalesCol = {
+        findOne: jest.fn().mockResolvedValue({
+          _id: saleId,
+          totalCents: 121000,
+          taxCents: 21000,
+          items: [],
+        }),
+      };
+      const mockWsaa = { getAccessTicket: jest.fn() };
+      const svc = new AfipInvoiceService(
+        { db: { collection: jest.fn().mockReturnValue(mockSalesCol) } } as any,
+        {
+          resolveIntegrationSettings: jest.fn().mockResolvedValue({
+            isEnabled: true,
+            isProduction: false,
+            cuit: '20301234563',
+            puntoVenta: 1,
+            cert: 'CERT',
+            privateKey: 'KEY',
+          }),
+        } as any,
+        mockWsaa as any,
+      );
+
+      await expect(
+        svc.emitElectronicInvoiceForSale(saleId.toString(), {
+          cbteTipoOverride: AFIP_CBTE_TIPO.FACTURA_A,
+          docTipo: AFIP_DOC_TIPO.CONSUMIDOR_FINAL,
+          docNro: '0',
+        }),
+      ).rejects.toThrow(BadRequestException);
       expect(mockWsaa.getAccessTicket).not.toHaveBeenCalled();
     });
   });

@@ -19,53 +19,58 @@ export const MONGO_COLLECTION_INDEXES: CollectionIndexDefinition[] = [
   },
   {
     collection: COLLECTION_NAMES.USERS,
-    key: { role: 1, isActive: 1 },
-    options: { name: 'idx_users_role_active' },
+    key: { companyId: 1, role: 1, isActive: 1 },
+    options: { name: 'idx_users_company_role_active' },
   },
 
-  // CUSTOMERS (CRM)
+  // CUSTOMERS (CRM) — Aislamiento Multi-Tenant por companyId
   {
     collection: COLLECTION_NAMES.CUSTOMERS,
-    key: { email: 1 },
+    key: { companyId: 1, email: 1 },
     options: { name: 'idx_customers_email_unique', unique: true },
   },
   {
     collection: COLLECTION_NAMES.CUSTOMERS,
-    key: { fullName: 1 },
+    key: { companyId: 1, fullName: 1 },
     options: { name: 'idx_customers_fullname' },
   },
   {
     collection: COLLECTION_NAMES.CUSTOMERS,
-    key: { 'activeDiscount.isAvailable': 1, updatedAt: -1 },
+    key: { companyId: 1, branch: 1, updatedAt: -1 },
+    options: { name: 'idx_customers_company_branch' },
+  },
+  {
+    collection: COLLECTION_NAMES.CUSTOMERS,
+    key: { companyId: 1, 'activeDiscount.isAvailable': 1, updatedAt: -1 },
     options: { name: 'idx_customers_active_discount' },
   },
   {
     collection: COLLECTION_NAMES.CUSTOMERS,
-    key: { updatedAt: 1, _id: 1 },
+    key: { companyId: 1, updatedAt: 1, _id: 1 },
     options: { name: 'idx_customers_delta_sync' },
   },
 
   // CATEGORIES
   {
     collection: COLLECTION_NAMES.CATEGORIES,
-    key: { slug: 1 },
+    key: { companyId: 1, slug: 1 },
     options: { name: 'idx_categories_slug_unique', unique: true },
   },
   {
     collection: COLLECTION_NAMES.CATEGORIES,
-    key: { updatedAt: 1, _id: 1 },
+    key: { companyId: 1, updatedAt: 1, _id: 1 },
     options: { name: 'idx_categories_delta_sync' },
   },
 
   // PRODUCTS
   {
     collection: COLLECTION_NAMES.PRODUCTS,
-    key: { sku: 1 },
+    key: { companyId: 1, sku: 1 },
     options: { name: 'idx_products_sku_unique', unique: true },
   },
   {
     collection: COLLECTION_NAMES.PRODUCTS,
-    key: { barcode: 1 },
+    key: { companyId: 1, barcode: 1 },
     options: {
       name: 'idx_products_barcode_unique_sparse',
       unique: true,
@@ -74,19 +79,19 @@ export const MONGO_COLLECTION_INDEXES: CollectionIndexDefinition[] = [
   },
   {
     collection: COLLECTION_NAMES.PRODUCTS,
-    key: { categoryId: 1, isActive: 1 },
+    key: { companyId: 1, categoryId: 1, isActive: 1 },
     options: { name: 'idx_products_category_active' },
   },
   {
     collection: COLLECTION_NAMES.PRODUCTS,
-    key: { updatedAt: 1, _id: 1 },
+    key: { companyId: 1, updatedAt: 1, _id: 1 },
     options: { name: 'idx_products_delta_sync' },
   },
 
   // INVENTORY MOVEMENTS (Kardex)
   {
     collection: COLLECTION_NAMES.INVENTORY_MOVEMENTS,
-    key: { productId: 1, createdAt: -1 },
+    key: { companyId: 1, productId: 1, createdAt: -1 },
     options: { name: 'idx_inventory_product_history' },
   },
   {
@@ -108,34 +113,44 @@ export const MONGO_COLLECTION_INDEXES: CollectionIndexDefinition[] = [
   },
   {
     collection: COLLECTION_NAMES.SALES,
+    key: { companyId: 1, createdAt: -1 },
+    options: { name: 'idx_sales_company_created' },
+  },
+  {
+    collection: COLLECTION_NAMES.SALES,
+    key: { companyId: 1, branch: 1, createdAt: -1 },
+    options: { name: 'idx_sales_company_branch_created' },
+  },
+  {
+    collection: COLLECTION_NAMES.SALES,
     key: { customerId: 1, createdAt: -1 },
     options: { name: 'idx_sales_customer_history' },
   },
   {
     collection: COLLECTION_NAMES.SALES,
-    key: { cashierId: 1, createdAt: -1 },
+    key: { companyId: 1, cashierId: 1, createdAt: -1 },
     options: { name: 'idx_sales_cashier_history' },
   },
 
   // TREASURY (CASH REGISTERS & OPERATIONS)
   {
     collection: COLLECTION_NAMES.CASH_REGISTERS,
-    key: { branch: 1, status: 1, openedAt: -1 },
+    key: { companyId: 1, branch: 1, status: 1, openedAt: -1 },
     options: { name: 'idx_cash_registers_branch_status' },
   },
   {
     collection: COLLECTION_NAMES.CASH_REGISTERS,
-    key: { userId: 1, branch: 1, status: 1, openedAt: -1 },
+    key: { companyId: 1, userId: 1, branch: 1, status: 1, openedAt: -1 },
     options: { name: 'idx_cash_registers_user_branch_status' },
   },
   {
     collection: COLLECTION_NAMES.CASH_OPERATIONS,
-    key: { branch: 1, createdAt: -1 },
+    key: { companyId: 1, branch: 1, createdAt: -1 },
     options: { name: 'idx_cash_operations_branch_created' },
   },
   {
     collection: COLLECTION_NAMES.CASH_OPERATIONS,
-    key: { userId: 1, branch: 1, createdAt: -1 },
+    key: { companyId: 1, userId: 1, branch: 1, createdAt: -1 },
     options: { name: 'idx_cash_operations_user_branch_created' },
   },
 
@@ -161,7 +176,7 @@ export const MONGO_COLLECTION_INDEXES: CollectionIndexDefinition[] = [
   // WEBHOOKS (MASTER)
   {
     collection: COLLECTION_NAMES.WEBHOOKS,
-    key: { events: 1, isActive: 1 },
+    key: { companyId: 1, events: 1, isActive: 1 },
     options: { name: 'idx_webhooks_events_active' },
   },
 
@@ -170,6 +185,11 @@ export const MONGO_COLLECTION_INDEXES: CollectionIndexDefinition[] = [
     collection: COLLECTION_NAMES.AUDIT_LOGS,
     key: { createdAt: -1 },
     options: { name: 'idx_audit_logs_created_desc' },
+  },
+  {
+    collection: COLLECTION_NAMES.AUDIT_LOGS,
+    key: { companyId: 1, createdAt: -1 },
+    options: { name: 'idx_audit_logs_company_created' },
   },
   {
     collection: COLLECTION_NAMES.AUDIT_LOGS,

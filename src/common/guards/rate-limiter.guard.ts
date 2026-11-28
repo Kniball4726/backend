@@ -16,6 +16,8 @@ interface ClientWindow {
   resetAt: number;
 }
 
+const MAX_RATE_LIMIT_ENTRIES = 5_000;
+
 @Injectable()
 export class RateLimiterGuard implements CanActivate {
   private static store = new Map<string, ClientWindow>();
@@ -24,6 +26,15 @@ export class RateLimiterGuard implements CanActivate {
 
   static resetForTesting(): void {
     RateLimiterGuard.store.clear();
+  }
+
+  private pruneExpired(now: number): void {
+    if (RateLimiterGuard.store.size < MAX_RATE_LIMIT_ENTRIES) return;
+    for (const [k, rec] of RateLimiterGuard.store.entries()) {
+      if (now >= rec.resetAt) {
+        RateLimiterGuard.store.delete(k);
+      }
+    }
   }
 
   canActivate(context: ExecutionContext): boolean {
@@ -41,16 +52,19 @@ export class RateLimiterGuard implements CanActivate {
     const req = http.getRequest<any>();
     const res = http.getResponse<any>();
 
-    // Bypass opcional para pruebas unitarias
-    if (req.headers?.['x-bypass-rate-limit'] === 'true') {
+    // Bypass estrictamente limitado a entorno de pruebas automatizadas
+    if (
+      process.env.NODE_ENV === 'test' &&
+      req.headers?.['x-bypass-rate-limit'] === 'true'
+    ) {
       return true;
     }
 
+    // Preferir req.ip (resuelto de forma confiable por Fastify trustProxy) antes que headers falsificables
     const rawIp =
-      req.headers?.['x-forwarded-for'] ||
-      req.headers?.['x-real-ip'] ||
       req.ip ||
       req.socket?.remoteAddress ||
+      req.headers?.['x-real-ip'] ||
       '127.0.0.1';
 
     const clientIp = String(Array.isArray(rawIp) ? rawIp[0] : rawIp)
@@ -62,6 +76,7 @@ export class RateLimiterGuard implements CanActivate {
     const now = Date.now();
     const windowMs = options.ttlSeconds * 1000;
 
+    this.pruneExpired(now);
     let windowRecord = RateLimiterGuard.store.get(key);
 
     if (!windowRecord || now >= windowRecord.resetAt) {

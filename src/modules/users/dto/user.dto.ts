@@ -24,3 +24,19 @@ export const AssignUserBranchSchema = z.object({
 });
 
 export class AssignUserBranchDto extends createZodDto(AssignUserBranchSchema) {}
+
+export const UpdateUserStatusSchema = z.object({
+  isActive: z.boolean(),
+});
+
+export class UpdateUserStatusDto extends createZodDto(UpdateUserStatusSchema) {}
+
+export const ResetUserPasswordSchema = z.object({
+  newPassword: z
+    .string()
+    .min(6, 'La nueva contraseña debe tener al menos 6 caracteres'),
+});
+
+export class ResetUserPasswordDto extends createZodDto(
+  ResetUserPasswordSchema,
+) {}

@@ -1,5 +1,6 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Types } from 'mongoose';
+import { CategoriesService } from './services/categories.service';
 import { ProductsService } from './services/products.service';
 
 describe('Catalog Module (ProductsService)', () => {
@@ -10,6 +11,7 @@ describe('Catalog Module (ProductsService)', () => {
   beforeEach(() => {
     mockCategoryModel = {
       findById: jest.fn(),
+      findOne: jest.fn(),
     };
     mockProductModel = {
       create: jest.fn(),
@@ -41,7 +43,7 @@ describe('Catalog Module (ProductsService)', () => {
 
     it('debe rechazar la creación si la categoría no existe en la base de datos', async () => {
       const validCategoryId = new Types.ObjectId().toString();
-      mockCategoryModel.findById.mockReturnValue({
+      mockCategoryModel.findOne.mockReturnValue({
         lean: jest.fn().mockResolvedValue(null),
       });
 
@@ -64,7 +66,7 @@ describe('Catalog Module (ProductsService)', () => {
 
     it('debe crear el producto con normalización de SKU a mayúsculas', async () => {
       const validCategoryId = new Types.ObjectId().toString();
-      mockCategoryModel.findById.mockReturnValue({
+      mockCategoryModel.findOne.mockReturnValue({
         lean: jest.fn().mockResolvedValue({ _id: validCategoryId, name: 'Suplementos' }),
       });
 
@@ -144,6 +146,75 @@ describe('Catalog Module (ProductsService)', () => {
       const deleted = await productsService.deleteProduct(prodId);
       expect(deleted.success).toBe(true);
       expect(deleted.message).toContain('desactivado');
+    });
+
+    it('debe filtrar la categoría por companyId al crear un producto para evitar cruces entre empresas', async () => {
+      const validCategoryId = new Types.ObjectId().toString();
+      const companyId = new Types.ObjectId().toString();
+      mockCategoryModel.findOne.mockReturnValue({
+        lean: jest.fn().mockResolvedValue(null),
+      });
+
+      await expect(
+        productsService.createProduct(
+          {
+            categoryId: validCategoryId,
+            sku: 'CROSS-01',
+            barcode: null,
+            name: 'Producto Ajeno',
+            priceCents: 1000,
+            costCents: 500,
+            taxRateBasisPoints: 2100,
+            trackInventory: true,
+            initialStock: 5,
+            minStockAlert: 1,
+            unit: 'UNIT',
+          },
+          companyId,
+        ),
+      ).rejects.toThrow(NotFoundException);
+
+      expect(mockCategoryModel.findOne).toHaveBeenCalledWith({
+        _id: new Types.ObjectId(validCategoryId),
+        companyId: new Types.ObjectId(companyId),
+      });
+    });
+
+    it('CategoriesService debe actualizar categorías y bloquear baja si hay productos activos', async () => {
+      const catId = new Types.ObjectId().toString();
+      const companyId = new Types.ObjectId().toString();
+      const mockCatModel = {
+        findOne: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue(null) }),
+        findOneAndUpdate: jest.fn().mockReturnValue({
+          lean: jest.fn().mockResolvedValue({
+            _id: catId,
+            name: 'Aminoácidos Plus',
+            isActive: false,
+          }),
+        }),
+      };
+      const mockProdModel = {
+        countDocuments: jest.fn().mockResolvedValueOnce(2).mockResolvedValueOnce(0),
+      };
+
+      const catService = new CategoriesService(
+        mockCatModel as never,
+        mockProdModel as never,
+      );
+
+      await catService.updateCategory(
+        catId,
+        { name: 'Aminoácidos Plus', slug: 'aminoacidos-plus' },
+        companyId,
+      );
+      expect(mockCatModel.findOneAndUpdate).toHaveBeenCalled();
+
+      await expect(
+        catService.deleteCategory(catId, companyId),
+      ).rejects.toThrow(BadRequestException);
+
+      const deleted = await catService.deleteCategory(catId, companyId);
+      expect(deleted.success).toBe(true);
     });
   });
 });

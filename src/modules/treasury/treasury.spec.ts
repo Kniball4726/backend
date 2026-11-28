@@ -247,4 +247,168 @@ describe('Treasury Module (TreasuryService)', () => {
       expect(summary.differenceCents).toBe(0);
     });
   });
+
+  describe('Aislamiento multi-tenant en apertura de cajas', () => {
+    it('debe incluir companyId al verificar Caja Consolidada y cajas abiertas en openRegister', async () => {
+      const companyId = new Types.ObjectId().toString();
+      const userId = new Types.ObjectId().toString();
+
+      mockRegistersCol.findOne
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(null);
+      mockRegistersCol.insertOne.mockResolvedValueOnce({
+        insertedId: new Types.ObjectId(),
+      });
+
+      const created = await treasuryService.openRegister(
+        {
+          boxType: 'Ventas Sucursal',
+          branch: BranchName.LOCALES,
+          observations: '',
+        },
+        {
+          sub: userId,
+          email: 'cajero.tenant@justimobile.com',
+          fullName: 'Cajero Tenant',
+          role: UserRole.CASHIER,
+          branch: BranchName.LOCALES,
+          companyId,
+        },
+      );
+
+      expect(created.boxType).toBe('Ventas Sucursal');
+      expect(mockRegistersCol.findOne).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          companyId: expect.any(Types.ObjectId),
+          branch: BranchName.LOCALES,
+          boxType: 'Caja Consolidada',
+          status: 'ABIERTA',
+        }),
+      );
+      expect(mockRegistersCol.findOne).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          companyId: expect.any(Types.ObjectId),
+          userId: expect.any(Types.ObjectId),
+          boxType: 'Ventas Sucursal',
+          status: 'ABIERTA',
+        }),
+      );
+    });
+
+    it('createOperation debe rechazar registerId de otra empresa y filtrar caja abierta por companyId', async () => {
+      const companyA = new Types.ObjectId().toString();
+      const companyB = new Types.ObjectId();
+      const registerId = new Types.ObjectId().toString();
+      const adminA = {
+        sub: new Types.ObjectId().toString(),
+        email: 'admin@empresa-a.com',
+        fullName: 'Admin A',
+        role: UserRole.ADMIN,
+        branch: BranchName.LOCALES,
+        companyId: companyA,
+      };
+
+      mockRegistersCol.findOne.mockResolvedValueOnce({
+        _id: new Types.ObjectId(registerId),
+        companyId: companyB,
+        userId: new Types.ObjectId(adminA.sub),
+        status: 'ABIERTA',
+      });
+
+      await expect(
+        treasuryService.createOperation(
+          {
+            type: 'INGRESO_EXTRAORDINARIO',
+            branch: BranchName.LOCALES,
+            amount: 500,
+            detail: 'Prueba cruce',
+            registerId,
+          },
+          adminA,
+        ),
+      ).rejects.toThrow(ForbiddenException);
+
+      mockRegistersCol.findOne.mockResolvedValueOnce({
+        _id: new Types.ObjectId(),
+        companyId: new Types.ObjectId(companyA),
+        userId: new Types.ObjectId(adminA.sub),
+        status: 'ABIERTA',
+        branch: BranchName.LOCALES,
+      });
+      mockRegistersCol.updateOne = jest.fn().mockResolvedValue({ modifiedCount: 1 });
+      mockOperationsCol.insertOne.mockResolvedValueOnce({ acknowledged: true });
+
+      await treasuryService.createOperation(
+        {
+          type: 'INGRESO_EXTRAORDINARIO',
+          branch: BranchName.LOCALES,
+          amount: 100,
+          detail: 'Fondo inicial',
+        },
+        adminA,
+      );
+
+      expect(mockRegistersCol.findOne).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          companyId: new Types.ObjectId(companyA),
+          branch: BranchName.LOCALES,
+          status: 'ABIERTA',
+        }),
+        expect.any(Object),
+      );
+    });
+
+    it('listRegisters y listOperations deben aplicar filtros de fecha y paginación', async () => {
+      const companyId = new Types.ObjectId().toString();
+      const adminUser = {
+        sub: new Types.ObjectId().toString(),
+        email: 'admin@empresa.com',
+        fullName: 'Admin',
+        role: UserRole.ADMIN,
+        branch: BranchName.LOCALES,
+        companyId,
+      };
+      const toArray = jest.fn().mockResolvedValue([]);
+      const limit = jest.fn().mockReturnValue({ toArray });
+      const skip = jest.fn().mockReturnValue({ limit });
+      const sort = jest.fn().mockReturnValue({ skip, limit });
+      mockRegistersCol.find.mockReturnValue({ sort });
+      mockOperationsCol.find.mockReturnValue({ sort });
+
+      await treasuryService.listRegisters(adminUser, BranchName.LOCALES, undefined, undefined, {
+        from: '2026-11-01T00:00:00.000Z',
+        to: '2026-11-28T23:59:59.999Z',
+        page: 2,
+        limit: 25,
+      });
+
+      expect(mockRegistersCol.find).toHaveBeenCalledWith(
+        expect.objectContaining({
+          companyId: new Types.ObjectId(companyId),
+          branch: BranchName.LOCALES,
+          openedAt: {
+            $gte: new Date('2026-11-01T00:00:00.000Z'),
+            $lte: new Date('2026-11-28T23:59:59.999Z'),
+          },
+        }),
+      );
+      expect(skip).toHaveBeenCalledWith(25);
+      expect(limit).toHaveBeenCalledWith(25);
+
+      await treasuryService.listOperations(adminUser, BranchName.LOCALES, 20, {
+        from: '2026-11-10T00:00:00.000Z',
+        page: 3,
+      });
+      expect(mockOperationsCol.find).toHaveBeenCalledWith(
+        expect.objectContaining({
+          companyId: new Types.ObjectId(companyId),
+          createdAt: { $gte: new Date('2026-11-10T00:00:00.000Z') },
+        }),
+      );
+      expect(skip).toHaveBeenLastCalledWith(40);
+      expect(limit).toHaveBeenLastCalledWith(20);
+    });
+  });
 });

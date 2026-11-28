@@ -96,6 +96,13 @@ export function buildNewCustomerDoc(params: {
   fullName: string;
   normalizedEmail: string;
   branch: 'LOCALES' | 'CARRERAS';
+  dni?: string | null;
+  taxId?: string | null;
+  ivaCondition?:
+    | 'CONSUMIDOR_FINAL'
+    | 'MONOTRIBUTO'
+    | 'RESPONSABLE_INSCRIPTO'
+    | 'EXENTO';
   discountPercentage: number;
   crmUserId: string;
   now?: Date;
@@ -108,6 +115,9 @@ export function buildNewCustomerDoc(params: {
     fullName: params.fullName,
     email: params.normalizedEmail,
     branch: params.branch,
+    dni: params.dni?.trim() || null,
+    taxId: params.taxId?.trim() || null,
+    ivaCondition: params.ivaCondition ?? 'CONSUMIDOR_FINAL',
     activeDiscount: {
       isAvailable: isDiscountAvailable,
       percentage: params.discountPercentage,

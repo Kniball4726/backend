@@ -1,3 +1,4 @@
+import * as forge from 'node-forge';
 import { UpdateAfipSettingsDto } from '../dto/master.dto';
 import {
   maskPrivateKey,
@@ -7,6 +8,40 @@ import {
 } from './secret-masking.utils';
 import { AfipSettings } from './master-settings.types';
 
+export interface AfipCertValidityStatus {
+  expiresAt: string;
+  daysRemaining: number;
+  isExpired: boolean;
+  subjectCn: string | null;
+}
+
+export function inspectX509Certificate(
+  certPem?: string | null,
+): AfipCertValidityStatus | null {
+  if (!certPem || !certPem.includes('BEGIN CERTIFICATE')) {
+    return null;
+  }
+  try {
+    const parsed = forge.pki.certificateFromPem(certPem);
+    const notAfter = parsed?.validity?.notAfter;
+    if (!notAfter || isNaN(notAfter.getTime())) {
+      return null;
+    }
+    const diffMs = notAfter.getTime() - Date.now();
+    const cnField = parsed.subject?.getField?.('CN');
+    const subjectCn =
+      cnField && typeof cnField.value === 'string' ? cnField.value : null;
+    return {
+      expiresAt: notAfter.toISOString(),
+      daysRemaining: Math.ceil(diffMs / 86_400_000),
+      isExpired: diffMs <= 0,
+      subjectCn,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export interface MaskedAfipResponse {
   isEnabled: boolean;
   isProduction: boolean;
@@ -14,6 +49,7 @@ export interface MaskedAfipResponse {
   puntoVenta: number | null;
   hasCert: boolean;
   certPreview: string | null;
+  certStatus?: AfipCertValidityStatus | null;
   hasPrivateKey: boolean;
   privateKeyMasked: string | null;
   defaultConcepto: number;
@@ -53,6 +89,7 @@ export function toMaskedAfipResponse(
     puntoVenta: afip.puntoVenta ?? 1,
     hasCert: Boolean(afip.cert && afip.cert.trim().length > 0),
     certPreview: previewX509Cert(afip.cert),
+    certStatus: inspectX509Certificate(afip.cert),
     hasPrivateKey: Boolean(afip.privateKey && afip.privateKey.trim().length > 0),
     privateKeyMasked: maskSecrets
       ? maskPrivateKey(afip.privateKey)

@@ -16,12 +16,15 @@ export async function resolveOpeningInitialBalanceCents(params: {
   boxType: 'Ventas Sucursal' | 'Caja Consolidada';
   branch: string;
   userObjId: Types.ObjectId | null;
+  companyObjId?: Types.ObjectId | null;
   user: AuthenticatedUser;
 }): Promise<number> {
-  const { registersCol, boxType, branch, userObjId, user } = params;
+  const { registersCol, boxType, branch, userObjId, companyObjId, user } = params;
+  const tenantFilter = companyObjId ? { companyId: companyObjId } : {};
 
   if (boxType === 'Ventas Sucursal') {
     const consolidatedOpen = await registersCol.findOne({
+      ...tenantFilter,
       branch,
       boxType: 'Caja Consolidada',
       status: 'ABIERTA',
@@ -36,6 +39,7 @@ export async function resolveOpeningInitialBalanceCents(params: {
 
     if (userObjId) {
       const ownOpenRegister = await registersCol.findOne({
+        ...tenantFilter,
         userId: userObjId,
         boxType: 'Ventas Sucursal',
         status: 'ABIERTA',
@@ -53,6 +57,7 @@ export async function resolveOpeningInitialBalanceCents(params: {
 
   if (boxType === 'Caja Consolidada') {
     const anyOpen = await registersCol.findOne({
+      ...tenantFilter,
       branch,
       status: 'ABIERTA',
     });
@@ -66,7 +71,14 @@ export async function resolveOpeningInitialBalanceCents(params: {
 
     const lastClosedPerSeller = await registersCol
       .aggregate<{ lastBalanceCents: number }>([
-        { $match: { branch, status: 'CERRADA', boxType: 'Ventas Sucursal' } },
+        {
+          $match: {
+            ...tenantFilter,
+            branch,
+            status: 'CERRADA',
+            boxType: 'Ventas Sucursal',
+          },
+        },
         { $sort: { closedAt: -1 } },
         {
           $group: {
@@ -88,6 +100,7 @@ export async function resolveOpeningInitialBalanceCents(params: {
 
 export function buildNewRegisterDoc(params: {
   userObjId: Types.ObjectId | null;
+  companyObjId?: Types.ObjectId | null;
   userFullName?: string;
   branch: string;
   boxType: 'Ventas Sucursal' | 'Caja Consolidada';
@@ -98,6 +111,7 @@ export function buildNewRegisterDoc(params: {
   const now = params.now ?? new Date();
   return {
     _id: new Types.ObjectId(),
+    ...(params.companyObjId ? { companyId: params.companyObjId } : {}),
     userId: params.userObjId,
     userFullName: params.userFullName || 'Operador',
     branch: params.branch,

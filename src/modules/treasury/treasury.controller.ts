@@ -46,13 +46,26 @@ export class TreasuryController {
     required: false,
     description: 'Filtrar por ID de vendedor (solo para ADMIN/MASTER)',
   })
+  @ApiQuery({ name: 'from', required: false, description: 'Fecha inicio ISO-8601' })
+  @ApiQuery({ name: 'to', required: false, description: 'Fecha fin ISO-8601' })
+  @ApiQuery({ name: 'page', required: false })
+  @ApiQuery({ name: 'limit', required: false })
   listRegisters(
     @CurrentUser() user: AuthenticatedUser,
     @Query('branch') branch?: string,
     @Query('status') status?: 'ABIERTA' | 'CERRADA',
     @Query('userId') userId?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
   ) {
-    return this.treasuryService.listRegisters(user, branch, status, userId);
+    return this.treasuryService.listRegisters(user, branch, status, userId, {
+      from,
+      to,
+      page: page ? Number(page) : undefined,
+      limit: limit ? Number(limit) : undefined,
+    });
   }
 
   @Post('registers/open')
@@ -108,15 +121,26 @@ export class TreasuryController {
   })
   @ApiQuery({ name: 'branch', required: false })
   @ApiQuery({ name: 'limit', required: false })
+  @ApiQuery({ name: 'from', required: false, description: 'Fecha inicio ISO-8601' })
+  @ApiQuery({ name: 'to', required: false, description: 'Fecha fin ISO-8601' })
+  @ApiQuery({ name: 'page', required: false })
   listOperations(
     @CurrentUser() user: AuthenticatedUser,
     @Query('branch') branch?: string,
     @Query('limit') limit?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('page') page?: string,
   ) {
     return this.treasuryService.listOperations(
       user,
       branch,
       limit ? Number(limit) : 50,
+      {
+        from,
+        to,
+        page: page ? Number(page) : undefined,
+      },
     );
   }
 

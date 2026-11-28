@@ -99,4 +99,110 @@ describe('CRM Module (CrmService)', () => {
       expect(customerDoc.save).toHaveBeenCalled();
     });
   });
+
+  describe('Datos Fiscales de Clientes (DNI / CUIT / Condición IVA)', () => {
+    it('debe persistir dni, taxId e ivaCondition al crear un cliente nuevo', async () => {
+      mockCustomerModel.findOne.mockReturnValue({
+        exec: jest.fn().mockResolvedValue(null),
+      });
+      mockCustomerModel.create.mockImplementation(async (doc: any) => ({
+        toObject: () => ({ _id: new Types.ObjectId(), ...doc }),
+      }));
+
+      const res = await crmService.registerCustomerWithDiscount(
+        {
+          email: 'facturacion@empresa.com',
+          fullName: 'Empresa Test SA',
+          discountPercentage: 10,
+          dni: '35123456',
+          taxId: '30-71234567-8',
+          ivaCondition: 'RESPONSABLE_INSCRIPTO',
+        },
+        new Types.ObjectId().toString(),
+        'LOCALES',
+      );
+
+      expect(mockCustomerModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          dni: '35123456',
+          taxId: '30-71234567-8',
+          ivaCondition: 'RESPONSABLE_INSCRIPTO',
+        }),
+      );
+      expect(res.taxId).toBe('30-71234567-8');
+      expect(res.ivaCondition).toBe('RESPONSABLE_INSCRIPTO');
+    });
+
+    it('debe actualizar dni, taxId e ivaCondition al asignar descuento', async () => {
+      const customerId = new Types.ObjectId().toString();
+      const customerDoc = {
+        _id: customerId,
+        email: 'mono@ejemplo.com',
+        fullName: 'Monotributista Test',
+        dni: null as string | null,
+        taxId: null as string | null,
+        ivaCondition: 'CONSUMIDOR_FINAL',
+        activeDiscount: { isAvailable: false, percentage: 0 },
+        discountHistory: [],
+        save: jest.fn().mockResolvedValue(true),
+        toObject: function () {
+          return {
+            _id: this._id,
+            email: this.email,
+            fullName: this.fullName,
+            dni: this.dni,
+            taxId: this.taxId,
+            ivaCondition: this.ivaCondition,
+            activeDiscount: this.activeDiscount,
+          };
+        },
+      };
+
+      mockCustomerModel.findById = jest.fn().mockReturnValue({
+        exec: jest.fn().mockResolvedValue(customerDoc),
+      });
+
+      const res = await crmService.assignDiscount(
+        customerId,
+        {
+          discountPercentage: 15,
+          dni: '30111222',
+          taxId: '20301112229',
+          ivaCondition: 'MONOTRIBUTO',
+        },
+        new Types.ObjectId().toString(),
+      );
+
+      expect(customerDoc.dni).toBe('30111222');
+      expect(customerDoc.taxId).toBe('20301112229');
+      expect(customerDoc.ivaCondition).toBe('MONOTRIBUTO');
+      expect(customerDoc.save).toHaveBeenCalled();
+      expect(res.ivaCondition).toBe('MONOTRIBUTO');
+    });
+
+    it('debe incluir dni y taxId en el filtro $or de searchForPos', async () => {
+      const limitMock = { lean: jest.fn().mockResolvedValue([]) };
+      const sortMock = {
+        skip: jest.fn().mockReturnThis(),
+        limit: jest.fn().mockReturnValue(limitMock),
+      };
+      mockCustomerModel.find.mockReturnValue({
+        sort: jest.fn().mockReturnValue(sortMock),
+      });
+
+      await crmService.searchForPos('30-71234567-8');
+
+      expect(mockCustomerModel.find).toHaveBeenCalledWith(
+        expect.objectContaining({
+          isActive: true,
+          $or: expect.arrayContaining([
+            { fullName: expect.any(RegExp) },
+            { email: expect.any(RegExp) },
+            { dni: expect.any(RegExp) },
+            { taxId: expect.any(RegExp) },
+          ]),
+        }),
+      );
+    });
+  });
 });

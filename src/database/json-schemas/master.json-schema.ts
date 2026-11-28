@@ -19,6 +19,7 @@ export const apiKeysJsonSchema: CollectionDefinition = {
       ],
       properties: {
         _id: { bsonType: 'objectId' },
+        companyId: { bsonType: ['objectId', 'null'] },
         name: {
           bsonType: 'string',
           minLength: 2,
@@ -160,6 +161,7 @@ export const webhooksJsonSchema: CollectionDefinition = {
       ],
       properties: {
         _id: { bsonType: 'objectId' },
+        companyId: { bsonType: ['objectId', 'null'] },
         name: { bsonType: 'string' },
         targetUrl: { bsonType: 'string' },
         signingSecret: { bsonType: 'string' },
@@ -176,6 +178,8 @@ export const webhooksJsonSchema: CollectionDefinition = {
         },
         isActive: { bsonType: 'bool' },
         lastTriggeredAt: { bsonType: ['date', 'null'] },
+        lastStatusCode: { bsonType: ['int', 'long', 'null'] },
+        lastError: { bsonType: ['string', 'null'] },
         createdAt: { bsonType: 'date' },
         updatedAt: { bsonType: 'date' },
         __v: { bsonType: ['int', 'null'] },
@@ -194,6 +198,7 @@ export const auditLogsJsonSchema: CollectionDefinition = {
       required: ['action', 'actorType', 'actorIdentifier', 'createdAt'],
       properties: {
         _id: { bsonType: 'objectId' },
+        companyId: { bsonType: ['objectId', 'null'] },
         action: { bsonType: 'string' },
         actorType: { enum: ['USER', 'API_KEY'] },
         actorIdentifier: { bsonType: 'string' },

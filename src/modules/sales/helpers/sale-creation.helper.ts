@@ -1,5 +1,9 @@
 import { ServiceUnavailableException } from '@nestjs/common';
 import { ClientSession, Connection, Model, Types } from 'mongoose';
+import {
+  computeNetCashDrawerCents,
+  parseCompanyObjectId,
+} from '../../../common/helpers/tenant.helper';
 import { COLLECTION_NAMES } from '../../../database/json-schemas/constants';
 import { ProductDocument } from '../../catalog/schemas/product.schema';
 import { CrmService } from '../../crm/crm.service';
@@ -27,18 +31,38 @@ export { buildNewSaleDocument, resolveIdempotencyKey };
 
 export async function assertPosOperational(
   masterService?: MasterService,
+  connection?: Connection,
+  companyId?: string | null,
 ): Promise<void> {
-  if (!masterService) {
-    return;
+  if (masterService) {
+    const settings = await masterService.getSettings();
+    if (settings.maintenanceMode?.posPaused) {
+      throw new ServiceUnavailableException({
+        code: 'POS_PAUSED_BY_MASTER',
+        message:
+          settings.maintenanceMode.reason ||
+          'El Punto de Venta se encuentra temporalmente en pausa por inventario/mantenimiento dispuesto por el usuario MASTER.',
+      });
+    }
   }
-  const settings = await masterService.getSettings();
-  if (settings.maintenanceMode?.posPaused) {
-    throw new ServiceUnavailableException({
-      code: 'POS_PAUSED_BY_MASTER',
-      message:
-        settings.maintenanceMode.reason ||
-        'El Punto de Venta se encuentra temporalmente en pausa por inventario/mantenimiento dispuesto por el usuario MASTER.',
-    });
+
+  const companyObjId = parseCompanyObjectId(companyId);
+  if (companyObjId && connection?.db) {
+    const company = await connection.db
+      .collection(COLLECTION_NAMES.COMPANIES)
+      .findOne(
+        { _id: companyObjId },
+        { projection: { posPaused: 1, posPausedReason: 1 } },
+      );
+    if (company?.posPaused) {
+      throw new ServiceUnavailableException({
+        code: 'COMPANY_POS_PAUSED',
+        message:
+          (typeof company.posPausedReason === 'string' &&
+            company.posPausedReason) ||
+          'El Punto de Venta de esta empresa se encuentra temporalmente en pausa por inventario/mantenimiento.',
+      });
+    }
   }
 }
 
@@ -47,6 +71,7 @@ export async function findOpenRegisterId(
   cashierId: string,
   cashierObjId: Types.ObjectId,
   assignedBranch: string,
+  companyObjId?: Types.ObjectId | null,
 ): Promise<Types.ObjectId | null> {
   if (!connection?.db || !Types.ObjectId.isValid(cashierId)) {
     return null;
@@ -54,6 +79,7 @@ export async function findOpenRegisterId(
   const openReg = await connection.db
     .collection(COLLECTION_NAMES.CASH_REGISTERS)
     .findOne({
+      ...(companyObjId ? { companyId: companyObjId } : {}),
       userId: cashierObjId,
       branch: assignedBranch.toUpperCase(),
       boxType: 'Ventas Sucursal',
@@ -67,6 +93,7 @@ export async function persistSaleInTransaction(params: {
   cashierId: string;
   idempotencyKey: string;
   assignedBranch: string;
+  companyId?: string | null;
   productObjectIds: Types.ObjectId[];
   session: ClientSession;
   connection: Connection;
@@ -81,6 +108,7 @@ export async function persistSaleInTransaction(params: {
     cashierId,
     idempotencyKey,
     assignedBranch,
+    companyId,
     productObjectIds,
     session,
     connection,
@@ -91,8 +119,12 @@ export async function persistSaleInTransaction(params: {
     treasuryService,
   } = params;
 
+  const companyObjId = parseCompanyObjectId(companyId);
   const insideExisting = await saleModel
-    .findOne({ idempotencyKey })
+    .findOne({
+      idempotencyKey,
+      ...(companyObjId ? { companyId: companyObjId } : {}),
+    })
     .session(session)
     .lean();
   if (insideExisting) {
@@ -101,6 +133,8 @@ export async function persistSaleInTransaction(params: {
 
   const receiptNumber = generateReceiptNumber();
   const cashierObjId = new Types.ObjectId(cashierId);
+  const normalizedBranch =
+    assignedBranch.toUpperCase() === 'CARRERAS' ? 'CARRERAS' : 'LOCALES';
   const saleId = new Types.ObjectId();
 
   const { subtotalCents, rawTaxCents, saleItems, inventoryMovements } =
@@ -109,6 +143,7 @@ export async function persistSaleInTransaction(params: {
       productObjectIds,
       items: dto.items,
       cashierObjId,
+      companyObjId,
       saleId,
       receiptNumber,
       session,
@@ -119,6 +154,7 @@ export async function persistSaleInTransaction(params: {
     receiptNumber,
     crmService,
     session,
+    companyId,
   });
 
   const totals = calculateSaleTotals({
@@ -146,13 +182,16 @@ export async function persistSaleInTransaction(params: {
     connection,
     cashierId,
     cashierObjId,
-    assignedBranch,
+    normalizedBranch,
+    companyObjId,
   );
 
   const [createdSale] = await saleModel.create(
     [
       buildNewSaleDocument({
         saleId,
+        companyObjId,
+        branch: normalizedBranch,
         receiptNumber,
         idempotencyKey,
         cashierObjId,
@@ -166,12 +205,20 @@ export async function persistSaleInTransaction(params: {
     { session },
   );
 
-  await treasuryService?.adjustOpenRegisterBalanceInTransaction(
+  // Ajustar el cajón de efectivo SOLO por el efectivo neto ingresado (excluye tarjeta/QR y vuelto)
+  const netCashDrawerCents = computeNetCashDrawerCents(
+    dto.payments,
     totals.totalCents,
-    cashierId,
-    assignedBranch,
-    session,
   );
+  if (netCashDrawerCents > 0) {
+    await treasuryService?.adjustOpenRegisterBalanceInTransaction(
+      netCashDrawerCents,
+      cashierId,
+      normalizedBranch,
+      session,
+      companyId,
+    );
+  }
 
   return {
     ...createdSale.toObject(),

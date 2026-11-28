@@ -189,8 +189,8 @@ export class MasterController {
 
   @Get('webhooks')
   @ApiOperation({ summary: 'Listar Webhooks configurados [Exclusivo MASTER]' })
-  listWebhooks() {
-    return this.masterService.listWebhooks();
+  listWebhooks(@Query('companyId') companyId?: string) {
+    return this.masterService.listWebhooks(companyId);
   }
 
   @Delete('webhooks/:id')
@@ -202,12 +202,32 @@ export class MasterController {
     return this.masterService.deleteWebhook(id, user);
   }
 
+  @Post('webhooks/:id/test')
+  @ApiOperation({
+    summary:
+      'Enviar evento de prueba firmado al Webhook y verificar respuesta HTTP [Exclusivo MASTER]',
+  })
+  testWebhook(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.masterService.testWebhook(id, user);
+  }
+
   @Get('audit-logs')
   @ApiOperation({
     summary:
       'Consultar bitácora de auditoría (acciones críticas y uso de API Keys) [Exclusivo MASTER]',
   })
-  listAuditLogs(@Query('limit') limit?: string) {
-    return this.masterService.listAuditLogs(limit ? Number(limit) : 100);
+  listAuditLogs(
+    @Query('limit') limit?: string,
+    @Query('companyId') companyId?: string,
+    @Query('action') action?: string,
+  ) {
+    return this.masterService.listAuditLogs(
+      limit ? Number(limit) : 100,
+      companyId,
+      action,
+    );
   }
 }

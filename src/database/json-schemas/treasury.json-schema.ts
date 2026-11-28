@@ -20,6 +20,7 @@ export const cashRegistersJsonSchema: CollectionDefinition = {
       ],
       properties: {
         _id: { bsonType: 'objectId' },
+        companyId: { bsonType: ['objectId', 'null'] },
         userId: { bsonType: ['objectId', 'null'] },
         userFullName: {
           bsonType: 'string',
@@ -74,6 +75,7 @@ export const cashOperationsJsonSchema: CollectionDefinition = {
       ],
       properties: {
         _id: { bsonType: 'objectId' },
+        companyId: { bsonType: ['objectId', 'null'] },
         registerId: { bsonType: ['objectId', 'null'] },
         userId: { bsonType: ['objectId', 'null'] },
         userFullName: {

@@ -8,6 +8,7 @@ import { InjectConnection } from '@nestjs/mongoose';
 import { createHash, randomBytes } from 'crypto';
 import { Connection, Types } from 'mongoose';
 import { AuthenticatedUser } from '../../../common/enums/role.enum';
+import { parseCompanyObjectId } from '../../../common/helpers/tenant.helper';
 import { COLLECTION_NAMES } from '../../../database/json-schemas/constants';
 import { CreateApiKeyDto } from '../dto/master.dto';
 import { AuditService } from './audit.service';
@@ -38,8 +39,12 @@ export class ApiKeysService {
       : null;
 
     const id = new Types.ObjectId();
+    const companyObjId = parseCompanyObjectId(
+      dto.companyId ?? actor.companyId ?? null,
+    );
     const doc = {
       _id: id,
+      companyId: companyObjId,
       name: dto.name,
       keyPrefix,
       keyHash,

@@ -10,6 +10,12 @@ import {
   getConnectedDb,
   parseObjectIdOrThrow,
 } from '../../../common/helpers/mongo.helper';
+import {
+  applyTenantFilter,
+  assertSameTenant,
+  parseCompanyObjectId,
+  resolveScopedCompanyId,
+} from '../../../common/helpers/tenant.helper';
 import { COLLECTION_NAMES } from '../../../database/json-schemas/constants';
 import {
   assertRegisterOwnership,
@@ -39,9 +45,11 @@ export class TreasuryRegistersService {
     branch?: string,
     status?: 'ABIERTA' | 'CERRADA',
     targetUserId?: string,
+    options?: { from?: string; to?: string; page?: number; limit?: number },
   ) {
     const db = getConnectedDb(this.connection);
     const filter: Record<string, unknown> = {};
+    applyTenantFilter(filter, resolveScopedCompanyId(user));
 
     if (branch?.trim()) filter.branch = branch.trim().toUpperCase();
     const userIdToFilter = user.role === UserRole.CASHIER ? user.sub : targetUserId;
@@ -50,12 +58,33 @@ export class TreasuryRegistersService {
     }
     if (status) filter.status = status;
 
-    const docs = await db
+    if (options?.from || options?.to) {
+      const openedRange: Record<string, Date> = {};
+      if (options.from) {
+        const d = new Date(options.from);
+        if (!isNaN(d.getTime())) openedRange.$gte = d;
+      }
+      if (options.to) {
+        const d = new Date(options.to);
+        if (!isNaN(d.getTime())) openedRange.$lte = d;
+      }
+      if (Object.keys(openedRange).length > 0) {
+        filter.openedAt = openedRange;
+      }
+    }
+
+    const safeLimit = Math.min(Math.max(1, Number(options?.limit) || 100), 200);
+    const safePage = Math.max(1, Number(options?.page) || 1);
+    const skip = (safePage - 1) * safeLimit;
+
+    const cursor = db
       .collection(COLLECTION_NAMES.CASH_REGISTERS)
       .find(filter)
-      .sort({ openedAt: -1 })
-      .limit(100)
-      .toArray();
+      .sort({ openedAt: -1 });
+    if (skip > 0 && typeof cursor.skip === 'function') {
+      cursor.skip(skip);
+    }
+    const docs = await cursor.limit(safeLimit).toArray();
 
     return docs.map((d) => formatRegisterDoc(d as Record<string, unknown>));
   }
@@ -68,16 +97,20 @@ export class TreasuryRegistersService {
       ? new Types.ObjectId(user.sub)
       : null;
 
+    const companyObjId = parseCompanyObjectId(resolveScopedCompanyId(user));
+
     const initialBalanceCents = await resolveOpeningInitialBalanceCents({
       registersCol,
       boxType: dto.boxType,
       branch,
       userObjId,
+      companyObjId,
       user,
     });
 
     const doc = buildNewRegisterDoc({
       userObjId,
+      companyObjId,
       userFullName: user.fullName,
       branch,
       boxType: dto.boxType,
@@ -101,6 +134,11 @@ export class TreasuryRegistersService {
     const existing = await registersCol.findOne({ _id: regObjId });
     if (!existing) throw new NotFoundException('Caja no encontrada');
 
+    assertSameTenant(
+      existing.companyId,
+      user,
+      'No tienes permiso para cerrar la caja de otra empresa.',
+    );
     assertRegisterOwnership(
       existing,
       user,
@@ -144,6 +182,7 @@ export class TreasuryRegistersService {
     cashierId: string,
     branch = 'LOCALES',
     session?: ClientSession,
+    companyId?: string | null,
   ): Promise<void> {
     if (!this.connection.db || deltaCents === 0) return;
 
@@ -151,6 +190,8 @@ export class TreasuryRegistersService {
       COLLECTION_NAMES.CASH_REGISTERS,
     );
     const branchUpper = branch.toUpperCase();
+    const companyObjId = parseCompanyObjectId(companyId);
+    const tenantFilter = companyObjId ? { companyId: companyObjId } : {};
     const update = {
       $inc: { currentBalanceCents: deltaCents },
       $set: { updatedAt: new Date() },
@@ -160,6 +201,7 @@ export class TreasuryRegistersService {
     if (Types.ObjectId.isValid(cashierId)) {
       const updatedOwn = await registersCol.findOneAndUpdate(
         {
+          ...tenantFilter,
           branch: branchUpper,
           userId: new Types.ObjectId(cashierId),
           boxType: 'Ventas Sucursal',
@@ -172,7 +214,12 @@ export class TreasuryRegistersService {
     }
 
     await registersCol.findOneAndUpdate(
-      { branch: branchUpper, boxType: 'Ventas Sucursal', status: 'ABIERTA' },
+      {
+        ...tenantFilter,
+        branch: branchUpper,
+        boxType: 'Ventas Sucursal',
+        status: 'ABIERTA',
+      },
       update,
       options,
     );

@@ -36,7 +36,7 @@ export class SaleItem {
   @Prop({ required: true, min: 0 })
   unitPriceCents: number;
 
-  @Prop({ required: true, min: 0, default: 1600 })
+  @Prop({ required: true, min: 0, default: 2100 })
   taxRateBasisPoints: number;
 
   @Prop({ required: true, min: 0 })
@@ -98,6 +98,12 @@ export const SaleAfipInvoiceSchema =
   versionKey: false,
 })
 export class Sale {
+  @Prop({ type: Types.ObjectId, default: null, index: true })
+  companyId: Types.ObjectId | null;
+
+  @Prop({ type: String, enum: ['LOCALES', 'CARRERAS'], default: 'LOCALES' })
+  branch: 'LOCALES' | 'CARRERAS';
+
   @Prop({ required: true, unique: true })
   receiptNumber: string;
 
@@ -146,6 +152,9 @@ export class Sale {
 
   @Prop({ type: SaleAfipInvoiceSchema, default: null })
   afipInvoice: SaleAfipInvoice | null;
+
+  @Prop({ type: SaleAfipInvoiceSchema, default: null })
+  afipCreditNote: SaleAfipInvoice | null;
 
   @Prop({ type: Date, default: null })
   deviceTimestamp: Date | null;

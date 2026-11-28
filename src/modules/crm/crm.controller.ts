@@ -19,6 +19,7 @@ import { Roles } from '../../common/decorators/roles.decorator';
 import { AuthenticatedUser, UserRole } from '../../common/enums/role.enum';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
+import { resolveScopedCompanyId } from '../../common/helpers/tenant.helper';
 import { CrmService } from './crm.service';
 import { AssignDiscountDto, CreateOrLoadCustomerDto } from './dto/customer.dto';
 
@@ -39,10 +40,15 @@ export class CrmController {
     @Body() dto: CreateOrLoadCustomerDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
+    const targetBranch =
+      (user.role === UserRole.ADMIN || user.role === UserRole.MASTER) && dto.branch
+        ? dto.branch
+        : user.branch || 'LOCALES';
     return this.crmService.registerCustomerWithDiscount(
       dto,
       user.sub,
-      user.branch || 'LOCALES',
+      targetBranch,
+      resolveScopedCompanyId(user),
     );
   }
 
@@ -57,7 +63,12 @@ export class CrmController {
     @Body() dto: AssignDiscountDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.crmService.assignDiscount(id, dto, user.sub);
+    return this.crmService.assignDiscount(
+      id,
+      dto,
+      user.sub,
+      resolveScopedCompanyId(user),
+    );
   }
 
   @Get('search')
@@ -77,11 +88,27 @@ export class CrmController {
     type: Boolean,
     description: 'Filtrar solo clientes que tienen un descuento vigente sin usar',
   })
+  @ApiQuery({ name: 'branch', required: false, enum: ['LOCALES', 'CARRERAS'] })
+  @ApiQuery({ name: 'limit', required: false })
+  @ApiQuery({ name: 'page', required: false })
   search(
+    @CurrentUser() user: AuthenticatedUser,
     @Query('q') q?: string,
     @Query('onlyWithDiscount') onlyWithDiscount?: string,
+    @Query('branch') branch?: string,
+    @Query('limit') limit?: string,
+    @Query('page') page?: string,
   ) {
-    return this.crmService.searchForPos(q, onlyWithDiscount === 'true');
+    return this.crmService.searchForPos(
+      q,
+      onlyWithDiscount === 'true',
+      resolveScopedCompanyId(user),
+      {
+        branch,
+        limit: limit ? Number(limit) : undefined,
+        page: page ? Number(page) : undefined,
+      },
+    );
   }
 
   @Get(':id')
@@ -90,7 +117,10 @@ export class CrmController {
     summary:
       'Obtener detalle completo del cliente y su historial de descuentos [Rol: CASHIER, CRM, ADMIN]',
   })
-  findOne(@Param('id') id: string) {
-    return this.crmService.findById(id);
+  findOne(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.crmService.findById(id, resolveScopedCompanyId(user));
   }
 }

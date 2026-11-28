@@ -6,6 +6,7 @@ import {
   getConnectedDb,
   parseObjectIdOrThrow,
 } from '../../../common/helpers/mongo.helper';
+import { assertSameTenant } from '../../../common/helpers/tenant.helper';
 import { COLLECTION_NAMES } from '../../../database/json-schemas/constants';
 import { assertRegisterOwnership } from '../domain/treasury.formatters';
 import {
@@ -37,6 +38,11 @@ export class TreasurySummaryService {
       throw new NotFoundException('Caja no encontrada');
     }
 
+    assertSameTenant(
+      existing.companyId,
+      user,
+      'No tienes permiso para ver el resumen de caja de otra empresa.',
+    );
     assertRegisterOwnership(
       existing,
       user,
@@ -53,8 +59,13 @@ export class TreasurySummaryService {
         : new Date(String(existing.closedAt))
       : new Date();
 
+    const tenantFilter = existing.companyId
+      ? { companyId: existing.companyId }
+      : {};
+
     const salesCol = db.collection(COLLECTION_NAMES.SALES);
     const salesCursor = salesCol?.find?.({
+      ...tenantFilter,
       status: 'COMPLETED',
       $or: [
         { registerId: regObjId },
@@ -71,6 +82,7 @@ export class TreasurySummaryService {
 
     const opsCol = db.collection(COLLECTION_NAMES.CASH_OPERATIONS);
     const opsCursor = opsCol?.find?.({
+      ...tenantFilter,
       $or: [
         { registerId: regObjId },
         {

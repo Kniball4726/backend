@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
+import { parseCompanyObjectId } from '../../../common/helpers/tenant.helper';
 import {
   Product,
   ProductDocument,
@@ -31,11 +32,16 @@ export class SalesPricingService {
    * Calcula el desglose de una venta (subtotal, descuento CRM del cliente, impuestos y total)
    * antes de cobrar en el móvil.
    */
-  async previewSale(dto: PreviewSaleDto) {
+  async previewSale(dto: PreviewSaleDto, companyId?: string | null) {
     const productIds = validateAndParseProductIds(dto.items);
+    const companyObjId = parseCompanyObjectId(companyId);
 
     const products = await this.productModel
-      .find({ _id: { $in: productIds }, isActive: true })
+      .find({
+        _id: { $in: productIds },
+        isActive: true,
+        ...(companyObjId ? { companyId: companyObjId } : {}),
+      })
       .lean();
 
     const productMap = new Map(products.map((p) => [p._id.toString(), p]));
@@ -69,7 +75,7 @@ export class SalesPricingService {
     });
 
     const { customerInfo, discountPercentageApplied } =
-      await resolvePreviewCustomerDiscount(dto, this.crmService);
+      await resolvePreviewCustomerDiscount(dto, this.crmService, companyId);
 
     const hasItemDiscounts = hasItemLevelDiscounts(dto.items);
     const totals = calculateSaleTotals({

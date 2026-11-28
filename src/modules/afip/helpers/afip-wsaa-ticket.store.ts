@@ -1,5 +1,9 @@
 import { Logger } from '@nestjs/common';
 import { Connection, Types } from 'mongoose';
+import {
+  decryptSecret,
+  encryptSecret,
+} from '../../../common/helpers/crypto.helper';
 import { COLLECTION_NAMES } from '../../../database/json-schemas/constants';
 import { AfipSettings, SettingsService } from '../../master/services/settings.service';
 import { WsaaAccessTicket } from '../builders/afip-wsaa-cms.helper';
@@ -20,16 +24,18 @@ export function getCachedWsaaTicket(
   if (Number.isNaN(expMs) || expMs - nowMs <= TA_SAFETY_MARGIN_MS) {
     return null;
   }
+  const token = decryptSecret(afip.wsaaToken);
+  const sign = decryptSecret(afip.wsaaSign);
+  if (!token || !sign) return null;
   return {
-    token: afip.wsaaToken,
-    sign: afip.wsaaSign,
+    token,
+    sign,
     expiresAt: new Date(expMs),
   };
 }
 
 /**
- * Persiste el Ticket de Acceso WSAA (token, sign y expiración) en caché de MongoDB
- * (en la empresa específica si tiene configuración AFIP propia y/o en GLOBAL_CONFIG).
+ * Persiste el Ticket de Acceso WSAA (token, sign cifrados y expiración) en caché de MongoDB.
  */
 export async function persistWsaaTicket(params: {
   connection?: Connection;
@@ -43,18 +49,22 @@ export async function persistWsaaTicket(params: {
   if (!db) return;
 
   const updateFields = {
-    'afip.wsaaToken': ticket.token,
-    'afip.wsaaSign': ticket.sign,
+    'afip.wsaaToken': encryptSecret(ticket.token),
+    'afip.wsaaSign': encryptSecret(ticket.sign),
     'afip.wsaaExpiresAt': ticket.expiresAt,
   };
 
   try {
     let updatedCompany = false;
+    let isNonDefaultCompany = false;
     if (companyId && Types.ObjectId.isValid(companyId)) {
       const companyObjectId = new Types.ObjectId(companyId);
       const companyDoc = await db
         .collection(COLLECTION_NAMES.COMPANIES)
         .findOne({ _id: companyObjectId });
+      if (companyDoc) {
+        isNonDefaultCompany = !companyDoc.isDefault;
+      }
       if (companyDoc?.afip) {
         await db
           .collection(COLLECTION_NAMES.COMPANIES)
@@ -68,7 +78,7 @@ export async function persistWsaaTicket(params: {
       }
     }
 
-    if (!updatedCompany) {
+    if (!updatedCompany && !isNonDefaultCompany) {
       await db
         .collection(COLLECTION_NAMES.SYSTEM_SETTINGS)
         .updateOne({ key: 'GLOBAL_CONFIG' }, { $set: updateFields });

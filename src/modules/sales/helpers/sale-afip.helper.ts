@@ -11,6 +11,7 @@ import {
   UserRole,
 } from '../../../common/enums/role.enum';
 import { parseObjectIdOrThrow } from '../../../common/helpers/mongo.helper';
+import { assertSameTenant } from '../../../common/helpers/tenant.helper';
 import { AfipInvoiceService } from '../../afip/services/afip-invoice.service';
 import { SaleDocument } from '../schemas/sale.schema';
 
@@ -105,6 +106,11 @@ export async function emitAfipInvoiceForExistingSale(params: {
   if (!sale) {
     throw new NotFoundException('Venta no encontrada');
   }
+  assertSameTenant(
+    sale.companyId,
+    actor,
+    'No tienes permiso para emitir comprobantes fiscales de otra empresa.',
+  );
   if (
     actor.role === UserRole.CASHIER &&
     sale.cashierId.toString() !== actor.sub
@@ -122,5 +128,86 @@ export async function emitAfipInvoiceForExistingSale(params: {
   return afipInvoiceService.emitElectronicInvoiceForSale(saleId, {
     ...options,
     companyId: actor.companyId ?? null,
+  });
+}
+
+/**
+ * Emite automáticamente Nota de Crédito AFIP tras anular una venta con factura fiscal previa.
+ * Si AFIP falla, conserva la anulación local y devuelve el error para reintento manual.
+ */
+export async function tryEmitAfipCreditNoteAfterCancel(params: {
+  cancelledSaleDoc: Record<string, unknown> | null;
+  afipInvoiceService?: AfipInvoiceService;
+  companyId?: string | null;
+  logger: Logger;
+}): Promise<string | null> {
+  const { cancelledSaleDoc, afipInvoiceService, companyId, logger } = params;
+  if (
+    !cancelledSaleDoc ||
+    !cancelledSaleDoc.afipInvoice ||
+    !afipInvoiceService
+  ) {
+    return null;
+  }
+
+  try {
+    const enabled = await afipInvoiceService.isAfipEnabled(companyId);
+    if (!enabled) return null;
+
+    const creditNote = await afipInvoiceService.emitCreditNoteForSale(
+      String(cancelledSaleDoc._id),
+      { companyId },
+    );
+    if (creditNote) {
+      cancelledSaleDoc.afipCreditNote = creditNote;
+    }
+    return null;
+  } catch (err: unknown) {
+    const errMsg =
+      err instanceof Error
+        ? err.message
+        : 'Error inesperado al emitir Nota de Crédito AFIP.';
+    logger.error(
+      `Venta ${String(cancelledSaleDoc.receiptNumber || cancelledSaleDoc._id)} anulada, pero falló Nota de Crédito AFIP: ${errMsg}`,
+    );
+    return errMsg;
+  }
+}
+
+export async function emitAfipCreditNoteForExistingSale(params: {
+  saleId: string;
+  actor: AuthenticatedUser;
+  saleModel: Model<SaleDocument>;
+  afipInvoiceService?: AfipInvoiceService;
+}) {
+  const { saleId, actor, saleModel, afipInvoiceService } = params;
+  if (!afipInvoiceService) {
+    throw new ServiceUnavailableException(
+      'Servicio de facturación AFIP no inicializado.',
+    );
+  }
+  const saleObjectId = parseObjectIdOrThrow(saleId, 'ID de venta inválido');
+  const sale = await saleModel.findOne({ _id: saleObjectId }).lean();
+  if (!sale) {
+    throw new NotFoundException('Venta no encontrada');
+  }
+  assertSameTenant(
+    sale.companyId,
+    actor,
+    'No tienes permiso para emitir notas de crédito de otra empresa.',
+  );
+  if (!sale.afipInvoice) {
+    throw new BadRequestException(
+      'Esta venta no tiene una factura AFIP previa para asociar una Nota de Crédito.',
+    );
+  }
+  if (sale.status !== 'CANCELLED') {
+    throw new BadRequestException(
+      'Debes anular la venta antes de emitir su Nota de Crédito AFIP.',
+    );
+  }
+
+  return afipInvoiceService.emitCreditNoteForSale(saleId, {
+    companyId: actor.companyId ?? (sale.companyId ? sale.companyId.toString() : null),
   });
 }

@@ -2,6 +2,7 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Connection, Model } from 'mongoose';
 import { AuthenticatedUser } from '../../../common/enums/role.enum';
+import { parseCompanyObjectId } from '../../../common/helpers/tenant.helper';
 import { AfipInvoiceService } from '../../afip/services/afip-invoice.service';
 import { Product, ProductDocument } from '../../catalog/schemas/product.schema';
 import { CrmService } from '../../crm/crm.service';
@@ -14,8 +15,10 @@ import { TreasuryService } from '../../treasury/treasury.service';
 import { validateAndParseProductIds } from '../domain/sale-line.calculator';
 import { CancelSaleDto, CreateSaleDto } from '../dto/sale.dto';
 import {
+  emitAfipCreditNoteForExistingSale,
   emitAfipInvoiceForExistingSale,
   tryEmitAfipAfterSale,
+  tryEmitAfipCreditNoteAfterCancel,
 } from '../helpers/sale-afip.helper';
 import { executeSaleCancellation } from '../helpers/sale-cancellation.helper';
 import {
@@ -56,9 +59,15 @@ export class SalesTransactionService {
       headerIdempotencyKey,
       dto.idempotencyKey,
     );
-    await assertPosOperational(this.masterService);
+    await assertPosOperational(this.masterService, this.connection, companyId);
 
-    const existingSale = await this.saleModel.findOne({ idempotencyKey }).lean();
+    const companyObjId = parseCompanyObjectId(companyId);
+    const existingSale = await this.saleModel
+      .findOne({
+        idempotencyKey,
+        ...(companyObjId ? { companyId: companyObjId } : {}),
+      })
+      .lean();
     if (existingSale) {
       return { idempotentReplay: true, sale: existingSale };
     }
@@ -74,6 +83,7 @@ export class SalesTransactionService {
           cashierId,
           idempotencyKey,
           assignedBranch,
+          companyId,
           productObjectIds,
           session,
           connection: this.connection,
@@ -98,6 +108,7 @@ export class SalesTransactionService {
         void this.masterService?.dispatchWebhookEvent(
           'sale.completed',
           createdSaleDoc,
+          companyId,
         );
       }
 
@@ -135,14 +146,34 @@ export class SalesTransactionService {
   }
 
   /**
-   * Anula una venta con transacción ACID: revierte el stock al Kardex (RETURN),
-   * restaura el descuento CRM de un solo uso (si se utilizó) y descuenta el saldo de Caja.
+   * Emite (o reintenta de forma idempotente) la Nota de Crédito electrónica AFIP
+   * para una venta anulada que poseía factura autorizada.
    */
-  async cancelSale(saleId: string, dto: CancelSaleDto, actorId: string) {
-    return executeSaleCancellation({
+  async emitAfipCreditNoteForSale(saleId: string, actor: AuthenticatedUser) {
+    return emitAfipCreditNoteForExistingSale({
+      saleId,
+      actor,
+      saleModel: this.saleModel,
+      afipInvoiceService: this.afipInvoiceService,
+    });
+  }
+
+  /**
+   * Anula una venta con transacción ACID: revierte el stock al Kardex (RETURN),
+   * restaura el descuento CRM de un solo uso (si se utilizó), descuenta el saldo de Caja
+   * y emite automáticamente la Nota de Crédito AFIP si la venta tenía CAE.
+   */
+  async cancelSale(
+    saleId: string,
+    dto: CancelSaleDto,
+    actorId: string,
+    actor?: AuthenticatedUser,
+  ) {
+    const result = await executeSaleCancellation({
       saleId,
       dto,
       actorId,
+      actor,
       connection: this.connection,
       saleModel: this.saleModel,
       productModel: this.productModel,
@@ -151,5 +182,20 @@ export class SalesTransactionService {
       treasuryService: this.treasuryService,
       masterService: this.masterService,
     });
+
+    const companyId =
+      actor?.companyId ??
+      (result.sale?.companyId ? String(result.sale.companyId) : null);
+    const afipCreditNoteError = await tryEmitAfipCreditNoteAfterCancel({
+      cancelledSaleDoc: result.sale,
+      afipInvoiceService: this.afipInvoiceService,
+      companyId,
+      logger: this.logger,
+    });
+
+    return {
+      ...result,
+      ...(afipCreditNoteError ? { afipCreditNoteError } : {}),
+    };
   }
 }

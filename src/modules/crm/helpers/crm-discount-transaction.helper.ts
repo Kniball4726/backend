@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { ClientSession, Model, Types } from 'mongoose';
 import { parseObjectIdOrThrow } from '../../../common/helpers/mongo.helper';
+import { parseCompanyObjectId } from '../../../common/helpers/tenant.helper';
 import { CustomerDocument } from '../schemas/customer.schema';
 
 export interface ConsumedCustomerDiscount {
@@ -19,11 +20,13 @@ export async function consumeDiscountInTransaction(
   customerId: string,
   receiptNumber: string,
   session?: ClientSession,
+  companyId?: string | null,
 ): Promise<ConsumedCustomerDiscount> {
   const customerObjId = parseObjectIdOrThrow(
     customerId,
     'ID de cliente CRM inválido',
   );
+  const companyObjId = parseCompanyObjectId(companyId);
 
   const now = new Date();
   const customer = await customerModel
@@ -33,6 +36,7 @@ export async function consumeDiscountInTransaction(
         isActive: true,
         'activeDiscount.isAvailable': true,
         'activeDiscount.percentage': { $gt: 0 },
+        ...(companyObjId ? { companyId: companyObjId } : {}),
       },
       {
         $set: {

@@ -10,12 +10,15 @@ import { ZodValidationException } from 'nestjs-zod';
 
 interface FastifyReplyLike {
   status(code: number): FastifyReplyLike;
+  header?(name: string, value: string): FastifyReplyLike;
   send(payload: unknown): void;
 }
 
 interface FastifyRequestLike {
   url: string;
   method: string;
+  id?: string;
+  headers?: Record<string, string | string[] | undefined>;
 }
 
 @Catch()
@@ -85,11 +88,26 @@ export class AllExceptionsFilter implements ExceptionFilter {
       message = fastifyErr.message || 'Error en la petición';
     }
 
+    const rawReqId = request.headers?.['x-request-id'] || request.id;
+    const requestId = Array.isArray(rawReqId) ? rawReqId[0] : rawReqId;
+
     if (status >= 500) {
       this.logger.error(
-        `[${request.method}] ${request.url} -> ${status}`,
+        JSON.stringify({
+          level: 'error',
+          requestId: requestId || null,
+          method: request.method,
+          path: request.url,
+          status,
+          code,
+          message,
+        }),
         exception instanceof Error ? exception.stack : String(exception),
       );
+    }
+
+    if (requestId && typeof reply.header === 'function') {
+      reply.header('x-request-id', String(requestId));
     }
 
     reply.status(status).send({
@@ -98,6 +116,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
         code,
         message,
         details,
+        requestId: requestId || undefined,
         timestamp: new Date().toISOString(),
         path: request.url,
       },

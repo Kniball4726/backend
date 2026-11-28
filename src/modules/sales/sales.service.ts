@@ -109,8 +109,8 @@ export class SalesService {
   /**
    * Calcula el desglose de una venta antes de cobrar.
    */
-  previewSale(dto: PreviewSaleDto) {
-    return this.pricingService.previewSale(dto);
+  previewSale(dto: PreviewSaleDto, companyId?: string | null) {
+    return this.pricingService.previewSale(dto, companyId);
   }
 
   /**
@@ -145,11 +145,20 @@ export class SalesService {
     return this.transactionService.emitAfipInvoiceForSale(saleId, actor, options);
   }
 
+  emitSaleAfipCreditNote(saleId: string, actor: AuthenticatedUser) {
+    return this.transactionService.emitAfipCreditNoteForSale(saleId, actor);
+  }
+
   /**
-   * Anula una venta con reversión de stock y saldos.
+   * Anula una venta con reversión de stock, saldos y Nota de Crédito AFIP si corresponde.
    */
-  cancelSale(saleId: string, dto: CancelSaleDto, actorId: string) {
-    return this.transactionService.cancelSale(saleId, dto, actorId);
+  cancelSale(
+    saleId: string,
+    dto: CancelSaleDto,
+    actorId: string,
+    actor?: AuthenticatedUser,
+  ) {
+    return this.transactionService.cancelSale(saleId, dto, actorId, actor);
   }
 
   /**
@@ -160,12 +169,14 @@ export class SalesService {
     user?: AuthenticatedUser,
     targetCashierId?: string,
     activeRegisterOnly = false,
+    options?: { from?: string; to?: string; page?: number },
   ) {
     return this.queryService.findAllSales(
       limit,
       user,
       targetCashierId,
       activeRegisterOnly,
+      options,
     );
   }
 
@@ -182,7 +193,8 @@ export class SalesService {
   getBusinessIntelligence(
     timeRange: 'today' | '7d' | '30d' | 'all' = '7d',
     branch = 'ALL',
+    companyId?: string | null,
   ) {
-    return this.biService.getBusinessIntelligence(timeRange, branch);
+    return this.biService.getBusinessIntelligence(timeRange, branch, companyId);
   }
 }

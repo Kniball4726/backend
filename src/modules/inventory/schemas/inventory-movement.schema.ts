@@ -10,6 +10,9 @@ export type InventoryMovementDocument = HydratedDocument<InventoryMovement>;
   versionKey: false,
 })
 export class InventoryMovement {
+  @Prop({ type: Types.ObjectId, default: null, index: true })
+  companyId: Types.ObjectId | null;
+
   @Prop({ type: Types.ObjectId, required: true, index: true })
   productId: Types.ObjectId;
 

@@ -11,6 +11,13 @@ export interface AfipVoucherAuthParams {
   timeoutMs?: number;
 }
 
+export interface AfipAssociatedVoucher {
+  tipo: number;
+  ptoVta: number;
+  nro: number;
+  cuit?: string;
+}
+
 export interface AfipRequestCaeParams extends AfipVoucherAuthParams {
   concepto: number;
   docTipo: number;
@@ -18,6 +25,7 @@ export interface AfipRequestCaeParams extends AfipVoucherAuthParams {
   cbteNumero: number;
   cbteFecha?: Date;
   condicionIvaReceptorId?: number;
+  cbtesAsoc?: AfipAssociatedVoucher[];
   impTotal: number;
   impTotConc: number;
   impNeto: number;
@@ -83,6 +91,22 @@ ${params.ivaItems
       ? `\n            <CondicionIVAReceptorId>${params.condicionIvaReceptorId}</CondicionIVAReceptorId>`
       : '';
 
+  const cbtesAsocXml =
+    params.cbtesAsoc && params.cbtesAsoc.length > 0
+      ? `
+            <CbtesAsoc>
+${params.cbtesAsoc
+  .map(
+    (c) => `              <CbteAsoc>
+                <Tipo>${c.tipo}</Tipo>
+                <PtoVta>${c.ptoVta}</PtoVta>
+                <Nro>${c.nro}</Nro>${c.cuit ? `\n                <Cuit>${escapeXml(c.cuit)}</Cuit>` : ''}
+              </CbteAsoc>`,
+  )
+  .join('\n')}
+            </CbtesAsoc>`
+      : '';
+
   return `    <FECAESolicitar xmlns="http://ar.gov.afip.dif.FEV1/">
       <Auth>
         <Token>${escapeXml(params.token)}</Token>
@@ -110,7 +134,7 @@ ${params.ivaItems
             <ImpTrib>${params.impTrib.toFixed(2)}</ImpTrib>
             <ImpIVA>${params.impIva.toFixed(2)}</ImpIVA>${serviceDatesXml}
             <MonId>PES</MonId>
-            <MonCotiz>1</MonCotiz>${condIvaReceptorXml}${ivaXml}
+            <MonCotiz>1</MonCotiz>${condIvaReceptorXml}${cbtesAsocXml}${ivaXml}
           </FECAEDetRequest>
         </FeDetReq>
       </FeCAEReq>

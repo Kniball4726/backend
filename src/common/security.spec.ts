@@ -1,4 +1,6 @@
 import {
+  ArgumentsHost,
+  BadRequestException,
   ExecutionContext,
   ForbiddenException,
   HttpException,
@@ -13,6 +15,17 @@ import { Types } from 'mongoose';
 import { AuthService } from '../modules/auth/auth.service';
 import { LoginSchema } from '../modules/auth/dto/auth.dto';
 import { JwtStrategy } from '../modules/auth/strategies/jwt.strategy';
+import { HealthController } from '../health.controller';
+import {
+  hashRefreshToken,
+  resolveJwtSecret,
+} from './helpers/crypto.helper';
+import {
+  assertCompanyIsActive,
+  computeNetCashDrawerCents,
+  invalidateCompanyStatusCache,
+} from './helpers/tenant.helper';
+import { AllExceptionsFilter } from './filters/all-exceptions.filter';
 import { CrmService } from '../modules/crm/crm.service';
 import { CreateOrLoadCustomerSchema } from '../modules/crm/dto/customer.dto';
 import { ApiKeysService } from '../modules/master/services/api-keys.service';
@@ -681,6 +694,323 @@ describe('Suite de Pruebas de Seguridad del Backend (OWASP API Security)', () =>
       });
       expect(validated.companyId).toBe(companyId.toString());
       expect(validated.companyName).toBe('Empresa Secundaria');
+    });
+  });
+
+  describe('5. Hardening Avanzado (Refresh JWT+SHA256, Anti-Bypass Producción, Cajón Efectivo y Health DB)', () => {
+    it('refreshTokens debe verificar firma JWT y hash SHA-256 completo (inmune a truncamiento bcrypt de 72 bytes)', async () => {
+      const userId = new Types.ObjectId();
+      const validRefreshJwt =
+        'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.' +
+        'eyJzdWIiOiI2NzNhYmNkZWYxMjM0NTY3ODkwMTIzNDUiLCJlbWFpbCI6Im1hc3RlckBqdXN0aW1vYmlsZS5jb20ifQ.' +
+        'REAL_SIGNATURE_PART';
+      const forgedSame72Prefix =
+        validRefreshJwt.slice(0, 80) + 'FORGED_SIGNATURE_DIFFERENT';
+
+      const mockUsersService = {
+        findById: jest.fn().mockResolvedValue({
+          _id: userId,
+          email: 'master@justimobile.com',
+          fullName: 'Master',
+          role: UserRole.MASTER,
+          branch: 'LOCALES',
+          isActive: true,
+          refreshTokenHash: hashRefreshToken(validRefreshJwt),
+        }),
+        updateRefreshTokenHash: jest.fn().mockResolvedValue(undefined),
+      };
+
+      const mockJwtService = {
+        verifyAsync: jest.fn(async (token: string) => {
+          if (token === validRefreshJwt) {
+            return { sub: userId.toString(), role: UserRole.MASTER };
+          }
+          throw new Error('invalid signature');
+        }),
+        signAsync: jest
+          .fn()
+          .mockResolvedValueOnce('new_access_jwt')
+          .mockResolvedValueOnce('new_refresh_jwt'),
+      };
+      const mockConfig = { get: jest.fn((_k: string, def?: string) => def) };
+
+      const authService = new AuthService(
+        mockUsersService as never,
+        mockJwtService as never,
+        mockConfig as never,
+      );
+
+      // Token falsificado con mismo prefijo de 72 bytes debe rechazarse
+      await expect(
+        authService.refreshTokens({
+          userId: userId.toString(),
+          refreshToken: forgedSame72Prefix,
+        }),
+      ).rejects.toThrow(UnauthorizedException);
+
+      // Token legítimo verificado debe rotar y almacenar nuevo hash sha256:
+      const rotated = await authService.refreshTokens({
+        userId: userId.toString(),
+        refreshToken: validRefreshJwt,
+      });
+      expect(rotated.accessToken).toBe('new_access_jwt');
+      expect(mockUsersService.updateRefreshTokenHash).toHaveBeenCalledWith(
+        userId.toString(),
+        hashRefreshToken('new_refresh_jwt'),
+      );
+    });
+
+    it('RateLimiterGuard debe ignorar x-bypass-rate-limit en NODE_ENV=production', () => {
+      const prevEnv = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'production';
+      RateLimiterGuard.resetForTesting();
+      try {
+        const reflector = {
+          getAllAndOverride: jest.fn().mockReturnValue({ limit: 1, ttlSeconds: 60 }),
+        } as unknown as Reflector;
+        const guard = new RateLimiterGuard(reflector);
+        const ctx = {
+          getHandler: () => ({ name: 'prodLogin' }),
+          getClass: () => ({ name: 'AuthController' }),
+          switchToHttp: () => ({
+            getRequest: () => ({
+              ip: '198.51.100.77',
+              headers: { 'x-bypass-rate-limit': 'true' },
+            }),
+            getResponse: () => ({ header: jest.fn() }),
+          }),
+        } as unknown as ExecutionContext;
+
+        expect(guard.canActivate(ctx)).toBe(true);
+        expect(() => guard.canActivate(ctx)).toThrow(HttpException);
+      } finally {
+        process.env.NODE_ENV = prevEnv;
+        RateLimiterGuard.resetForTesting();
+      }
+    });
+
+    it('resolveJwtSecret debe fallar rápido en producción si falta el secreto o usa el default inseguro', () => {
+      const prevEnv = process.env.NODE_ENV;
+      const prevSecret = process.env.JWT_ACCESS_SECRET;
+      process.env.NODE_ENV = 'production';
+      delete process.env.JWT_ACCESS_SECRET;
+      try {
+        expect(() =>
+          resolveJwtSecret(
+            { get: () => undefined } as never,
+            'JWT_ACCESS_SECRET',
+            'dev_fallback',
+          ),
+        ).toThrow(/obligatorio en producción/);
+      } finally {
+        process.env.NODE_ENV = prevEnv;
+        if (prevSecret !== undefined) process.env.JWT_ACCESS_SECRET = prevSecret;
+      }
+    });
+
+    it('computeNetCashDrawerCents debe descontar vuelto y excluir pagos con tarjeta/QR del cajón de efectivo', () => {
+      // Pago 100% tarjeta/QR -> 0 efectivo al cajón
+      expect(
+        computeNetCashDrawerCents([{ method: 'CARD', amountCents: 10000 }], 10000),
+      ).toBe(0);
+      // Efectivo con vuelto ($15.000 para compra de $10.000 -> ingresa $10.000 neto)
+      expect(
+        computeNetCashDrawerCents([{ method: 'CASH', amountCents: 15000 }], 10000),
+      ).toBe(10000);
+      // Pago combinado ($4.000 tarjeta + $10.000 efectivo con $4.000 vuelto -> ingresa $6.000 neto)
+      expect(
+        computeNetCashDrawerCents(
+          [
+            { method: 'CARD', amountCents: 4000 },
+            { method: 'CASH', amountCents: 10000 },
+          ],
+          10000,
+        ),
+      ).toBe(6000);
+    });
+
+    it('HealthController debe devolver 503 cuando MongoDB está desconectado', async () => {
+      const disconnected = new HealthController({ readyState: 0 } as never);
+      await expect(disconnected.check()).rejects.toThrow(
+        ServiceUnavailableException,
+      );
+
+      const connected = new HealthController({
+        readyState: 1,
+        db: { admin: () => ({ ping: async () => ({ ok: 1 }) }) },
+      } as never);
+      const res = await connected.check();
+      expect(res.status).toBe('ok');
+      expect(res.database.connected).toBe(true);
+    });
+
+    it('assertCompanyIsActive bloquea empresas suspendidas y permite empresas activas', async () => {
+      const companyId = new Types.ObjectId().toString();
+      invalidateCompanyStatusCache(companyId);
+
+      const suspendedDb = {
+        collection: () => ({
+          findOne: jest.fn().mockResolvedValue({ status: 'SUSPENDED' }),
+        }),
+      };
+
+      await expect(
+        assertCompanyIsActive(suspendedDb, companyId),
+      ).rejects.toThrow(ForbiddenException);
+
+      invalidateCompanyStatusCache(companyId);
+      const activeDb = {
+        collection: () => ({
+          findOne: jest.fn().mockResolvedValue({ status: 'ACTIVE' }),
+        }),
+      };
+
+      await expect(
+        assertCompanyIsActive(activeDb, companyId),
+      ).resolves.toBeUndefined();
+      invalidateCompanyStatusCache(companyId);
+    });
+
+    it('AllExceptionsFilter propaga X-Request-Id en header y cuerpo de error', () => {
+      const filter = new AllExceptionsFilter();
+      const mockReply = {
+        status: jest.fn().mockReturnThis(),
+        header: jest.fn().mockReturnThis(),
+        send: jest.fn(),
+      };
+      const mockReq = {
+        url: '/api/v1/sales',
+        method: 'GET',
+        headers: { 'x-request-id': 'req-trace-999' },
+      };
+      const host = {
+        switchToHttp: () => ({
+          getResponse: () => mockReply,
+          getRequest: () => mockReq,
+        }),
+      } as unknown as ArgumentsHost;
+
+      filter.catch(new ForbiddenException('Acceso denegado'), host);
+
+      expect(mockReply.header).toHaveBeenCalledWith(
+        'x-request-id',
+        'req-trace-999',
+      );
+      expect(mockReply.status).toHaveBeenCalledWith(HttpStatus.FORBIDDEN);
+      expect(mockReply.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          success: false,
+          error: expect.objectContaining({
+            requestId: 'req-trace-999',
+            path: '/api/v1/sales',
+          }),
+        }),
+      );
+    });
+
+    it('AuthService.changePassword debe validar la clave actual, impedir reutilizar la misma y rotar sesiones activas', async () => {
+      const userId = new Types.ObjectId().toString();
+      const oldHash = await bcrypt.hash('ClaveActual123', 4);
+      const mockUsersService = {
+        findById: jest.fn().mockResolvedValue({
+          _id: new Types.ObjectId(userId),
+          email: 'cajero@justimobile.com',
+          fullName: 'Cajero Test',
+          role: UserRole.CASHIER,
+          isActive: true,
+          passwordHash: oldHash,
+          companyId: null,
+        }),
+        updatePasswordHash: jest.fn().mockResolvedValue(undefined),
+      };
+      const mockJwtService = {
+        signAsync: jest
+          .fn()
+          .mockResolvedValueOnce('new-access-jwt')
+          .mockResolvedValueOnce('new-refresh-jwt'),
+      };
+      const mockConfigService = {
+        get: jest.fn((_k: string, def?: string) => def),
+      };
+
+      const authService = new AuthService(
+        mockUsersService as never,
+        mockJwtService as never,
+        mockConfigService as never,
+      );
+
+      await expect(
+        authService.changePassword(userId, {
+          currentPassword: 'Incorrecta',
+          newPassword: 'NuevaClaveSegura456',
+        }),
+      ).rejects.toThrow(UnauthorizedException);
+
+      await expect(
+        authService.changePassword(userId, {
+          currentPassword: 'ClaveActual123',
+          newPassword: 'ClaveActual123',
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      const res = await authService.changePassword(userId, {
+        currentPassword: 'ClaveActual123',
+        newPassword: 'NuevaClaveSegura456',
+      });
+
+      expect(res.updated).toBe(true);
+      expect(res.accessToken).toBe('new-access-jwt');
+      expect(res.refreshToken).toBe('new-refresh-jwt');
+      expect(mockUsersService.updatePasswordHash).toHaveBeenCalledWith(
+        userId,
+        expect.any(String),
+        expect.stringMatching(/^sha256:/),
+      );
+    });
+
+    it('JwtAuthGuard debe aceptar X-Company-Id solo para MASTER humano e ignorarlo para otros roles', async () => {
+      const targetCompany = new Types.ObjectId().toString();
+      const adminOwnCompany = new Types.ObjectId().toString();
+      const parentProto = Object.getPrototypeOf(JwtAuthGuard.prototype);
+      const superSpy = jest
+        .spyOn(parentProto, 'canActivate')
+        .mockResolvedValue(true);
+
+      try {
+        const guard = new JwtAuthGuard({ db: undefined } as any);
+
+        const masterCtx = createMockExecutionContext({
+          headers: { 'x-company-id': targetCompany },
+          user: {
+            sub: new Types.ObjectId().toString(),
+            email: 'master@justimobile.com',
+            fullName: 'Master',
+            role: UserRole.MASTER,
+            companyId: null,
+          },
+        });
+        await guard.canActivate(masterCtx);
+        expect(masterCtx.switchToHttp().getRequest().user.companyId).toBe(
+          targetCompany,
+        );
+
+        const adminCtx = createMockExecutionContext({
+          headers: { 'x-company-id': targetCompany },
+          user: {
+            sub: new Types.ObjectId().toString(),
+            email: 'admin@empresa.com',
+            fullName: 'Admin',
+            role: UserRole.ADMIN,
+            companyId: adminOwnCompany,
+          },
+        });
+        await guard.canActivate(adminCtx);
+        expect(adminCtx.switchToHttp().getRequest().user.companyId).toBe(
+          adminOwnCompany,
+        );
+      } finally {
+        superSpy.mockRestore();
+      }
     });
   });
 });

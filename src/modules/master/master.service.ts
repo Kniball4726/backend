@@ -115,19 +115,24 @@ export class MasterService {
     return this.webhooksService.createWebhook(dto, actor);
   }
 
-  listWebhooks() {
-    return this.webhooksService.listWebhooks();
+  listWebhooks(companyId?: string | null) {
+    return this.webhooksService.listWebhooks(companyId);
   }
 
   deleteWebhook(id: string, actor: AuthenticatedUser) {
     return this.webhooksService.deleteWebhook(id, actor);
   }
 
+  testWebhook(id: string, actor: AuthenticatedUser) {
+    return this.webhooksService.testWebhook(id, actor);
+  }
+
   dispatchWebhookEvent(
     event: 'sale.completed' | 'sale.cancelled' | 'customer.discount_assigned',
     data: Record<string, unknown>,
+    companyId?: string | null,
   ): Promise<void> {
-    return this.webhooksService.dispatchWebhookEvent(event, data);
+    return this.webhooksService.dispatchWebhookEvent(event, data, companyId);
   }
 
   recordAuditLog(params: {
@@ -135,12 +140,13 @@ export class MasterService {
     actor: AuthenticatedUser;
     targetCollection?: string;
     targetId?: string;
+    companyId?: string | null;
     metadata?: Record<string, unknown>;
   }): Promise<void> {
     return this.auditService.recordAuditLog(params);
   }
 
-  listAuditLogs(limit = 100) {
-    return this.auditService.listAuditLogs(limit);
+  listAuditLogs(limit = 100, companyId?: string | null, action?: string) {
+    return this.auditService.listAuditLogs(limit, companyId, action);
   }
 }

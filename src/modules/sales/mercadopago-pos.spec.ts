@@ -1,5 +1,10 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, UnauthorizedException } from '@nestjs/common';
+import { createHmac } from 'crypto';
 import { Types } from 'mongoose';
+import {
+  MercadoPagoWebhookController,
+  verifyMercadoPagoWebhookSignature,
+} from './mercadopago-webhook.controller';
 import { MercadoPagoPosService } from './services/mercadopago-pos.service';
 
 describe('MercadoPagoPosService (Cobros QR en POS)', () => {
@@ -88,7 +93,14 @@ describe('MercadoPagoPosService (Cobros QR en POS)', () => {
     expect(res.isAvailable).toBe(true);
     expect(res.status).toBe('pending');
     expect(res.initPoint).toContain('sandbox.mercadopago.com.ar');
-    expect(res.qrImageUrl).toContain(encodeURIComponent(res.initPoint!));
+    // QR generado localmente en SVG Data URI (sin llamadas a api.qrserver.com)
+    expect(res.qrImageUrl).toMatch(/^data:image\/svg\+xml;base64,/);
+    const decodedSvg = Buffer.from(
+      res.qrImageUrl!.replace('data:image/svg+xml;base64,', ''),
+      'base64',
+    ).toString('utf8');
+    expect(decodedSvg).toContain('<svg');
+    expect(decodedSvg).toContain('</svg>');
   });
 
   it('debe lanzar BadRequestException cuando Mercado Pago rechaza la creación de preferencia', async () => {
@@ -177,5 +189,65 @@ describe('MercadoPagoPosService (Cobros QR en POS)', () => {
     const service = new MercadoPagoPosService(mockSettings as any);
     const status = await service.checkPaymentStatus('MP-POS-ERR-2');
     expect(status).toEqual({ isPaid: false, status: 'pending' });
+  });
+
+  it('MercadoPagoWebhookController debe validar firma HMAC x-signature y rechazar firmas inválidas con 401', async () => {
+    const secret = 'mp_webhook_secret_test_123';
+    const dataId = '99887766';
+    const requestId = 'req-abc-123';
+    const ts = '1732750000';
+    const manifest = `id:${dataId};request-id:${requestId};ts:${ts};`;
+    const validSig = createHmac('sha256', secret).update(manifest).digest('hex');
+
+    expect(
+      verifyMercadoPagoWebhookSignature({
+        xSignature: `ts=${ts},v1=${validSig}`,
+        xRequestId: requestId,
+        dataId,
+        webhookSecret: secret,
+      }),
+    ).toBe(true);
+
+    expect(
+      verifyMercadoPagoWebhookSignature({
+        xSignature: `ts=${ts},v1=deadbeef`,
+        xRequestId: requestId,
+        dataId,
+        webhookSecret: secret,
+      }),
+    ).toBe(false);
+
+    const mockSettings = {
+      resolveIntegrationSettings: jest.fn().mockResolvedValue({
+        isEnabled: true,
+        webhookSecret: secret,
+      }),
+    };
+    const mockMpPos = {
+      processWebhookPayment: jest.fn().mockResolvedValue(null),
+    };
+    const controller = new MercadoPagoWebhookController(
+      mockSettings as any,
+      mockMpPos as any,
+    );
+
+    await expect(
+      controller.handleWebhook(
+        { type: 'payment', data: { id: dataId } },
+        {},
+        `ts=${ts},v1=forged`,
+        requestId,
+      ),
+    ).rejects.toThrow(UnauthorizedException);
+
+    const okRes = await controller.handleWebhook(
+      { type: 'payment', data: { id: dataId } },
+      {},
+      `ts=${ts},v1=${validSig}`,
+      requestId,
+    );
+    expect(okRes.received).toBe(true);
+    expect(okRes.verified).toBe(true);
+    expect(mockMpPos.processWebhookPayment).toHaveBeenCalledWith(dataId, null);
   });
 });

@@ -1,5 +1,5 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
-import { HydratedDocument } from 'mongoose';
+import { HydratedDocument, Types } from 'mongoose';
 import { COLLECTION_NAMES } from '../../../database/json-schemas/collections.json-schema';
 
 export type CategoryDocument = HydratedDocument<Category>;
@@ -10,10 +10,13 @@ export type CategoryDocument = HydratedDocument<Category>;
   versionKey: false,
 })
 export class Category {
+  @Prop({ type: Types.ObjectId, default: null, index: true })
+  companyId: Types.ObjectId | null;
+
   @Prop({ required: true, trim: true })
   name: string;
 
-  @Prop({ required: true, unique: true, lowercase: true, trim: true })
+  @Prop({ required: true, lowercase: true, trim: true })
   slug: string;
 
   @Prop({ type: String, default: '#2563EB' })
@@ -30,3 +33,4 @@ export class Category {
 }
 
 export const CategorySchema = SchemaFactory.createForClass(Category);
+CategorySchema.index({ companyId: 1, slug: 1 }, { unique: true });

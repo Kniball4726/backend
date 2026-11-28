@@ -9,6 +9,11 @@ import {
   AuthenticatedUser,
   UserRole,
 } from '../../../common/enums/role.enum';
+import {
+  applyTenantFilter,
+  assertSameTenant,
+  resolveScopedCompanyId,
+} from '../../../common/helpers/tenant.helper';
 import { COLLECTION_NAMES } from '../../../database/json-schemas/constants';
 import { Sale, SaleDocument } from '../schemas/sale.schema';
 
@@ -29,25 +34,44 @@ export class SalesQueryService {
     user?: AuthenticatedUser,
     targetCashierId?: string,
     activeRegisterOnly = false,
+    options?: { from?: string; to?: string; page?: number },
   ) {
     const filter: Record<string, unknown> = {};
+    applyTenantFilter(filter, resolveScopedCompanyId(user));
     if (user?.role === UserRole.CASHIER && Types.ObjectId.isValid(user.sub)) {
       filter.cashierId = new Types.ObjectId(user.sub);
     } else if (targetCashierId && Types.ObjectId.isValid(targetCashierId)) {
       filter.cashierId = new Types.ObjectId(targetCashierId);
     }
 
+    if (options?.from || options?.to) {
+      const createdRange: Record<string, Date> = {};
+      if (options.from) {
+        const fromDate = new Date(options.from);
+        if (!isNaN(fromDate.getTime())) createdRange.$gte = fromDate;
+      }
+      if (options.to) {
+        const toDate = new Date(options.to);
+        if (!isNaN(toDate.getTime())) createdRange.$lte = toDate;
+      }
+      if (Object.keys(createdRange).length > 0) {
+        filter.createdAt = createdRange;
+      }
+    }
+
     if (activeRegisterOnly && this.connection?.db) {
       const cashierToCheck =
         user?.role === UserRole.CASHIER ? user.sub : targetCashierId;
       if (cashierToCheck && Types.ObjectId.isValid(cashierToCheck)) {
+        const regFilter: Record<string, unknown> = {
+          userId: new Types.ObjectId(cashierToCheck),
+          status: 'ABIERTA',
+          boxType: 'Ventas Sucursal',
+        };
+        applyTenantFilter(regFilter, resolveScopedCompanyId(user));
         const openReg = await this.connection.db
           .collection(COLLECTION_NAMES.CASH_REGISTERS)
-          .findOne({
-            userId: new Types.ObjectId(cashierToCheck),
-            status: 'ABIERTA',
-            boxType: 'Ventas Sucursal',
-          });
+          .findOne(regFilter);
 
         if (!openReg) {
           // Si el vendedor no tiene caja abierta activa, sus ventas activas son 0
@@ -69,11 +93,15 @@ export class SalesQueryService {
       }
     }
 
-    const sales = await this.saleModel
-      .find(filter)
-      .sort({ createdAt: -1 })
-      .limit(Math.min(limit, 200))
-      .lean();
+    const safeLimit = Math.min(Math.max(1, Number(limit) || 50), 200);
+    const safePage = Math.max(1, Number(options?.page) || 1);
+    const skip = (safePage - 1) * safeLimit;
+
+    const queryChain = this.saleModel.find(filter).sort({ createdAt: -1 });
+    if (skip > 0 && typeof queryChain.skip === 'function') {
+      queryChain.skip(skip);
+    }
+    const sales = await queryChain.limit(safeLimit).lean();
 
     if (!this.connection?.db || sales.length === 0) {
       return sales;
@@ -129,6 +157,12 @@ export class SalesQueryService {
     if (!sale) {
       throw new NotFoundException(`Ticket "${receiptNumber}" no encontrado`);
     }
+
+    assertSameTenant(
+      sale.companyId,
+      user,
+      'No tienes permiso para consultar comprobantes de ventas de otra empresa.',
+    );
 
     if (
       user?.role === UserRole.CASHIER &&

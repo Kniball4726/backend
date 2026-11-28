@@ -13,6 +13,12 @@ export const CreateCategorySchema = z.object({
 
 export class CreateCategoryDto extends createZodDto(CreateCategorySchema) {}
 
+export const UpdateCategorySchema = CreateCategorySchema.extend({
+  isActive: z.boolean().optional(),
+}).partial();
+
+export class UpdateCategoryDto extends createZodDto(UpdateCategorySchema) {}
+
 export const CreateProductSchema = z.object({
   categoryId: z.string().min(1, 'Categoría obligatoria'),
   sku: z.string().min(1, 'SKU obligatorio').toUpperCase().trim(),
@@ -28,7 +34,7 @@ export const CreateProductSchema = z.object({
     .int()
     .min(0)
     .max(10000)
-    .default(1600),
+    .default(2100),
   trackInventory: z.boolean().default(true),
   initialStock: z.number().min(0).default(0),
   minStockAlert: z.number().min(0).default(5),
