@@ -58,6 +58,9 @@ export class CompanyBrandingService {
 
   async getPublicBranding(companyId?: string): Promise<PublicBrandingInfo> {
     try {
+      if (!companyId || companyId === 'default' || !Types.ObjectId.isValid(companyId)) {
+        return DEFAULT_BRANDING;
+      }
       const doc = await this.resolveTargetCompany(companyId);
       return mapDocToPublicBranding(doc);
     } catch {

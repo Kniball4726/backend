@@ -45,8 +45,8 @@ export interface PublicBrandingInfo {
 
 export const DEFAULT_BRANDING: PublicBrandingInfo = {
   companyId: 'default',
-  companyName: 'Comercio Principal (SaaS)',
-  legalName: 'Empresa Matriz S.A.',
+  companyName: 'JustiMobile POS',
+  legalName: 'JustiMobile Plataforma SaaS',
   cuit: '30-71234567-9',
   slogan: 'PLATAFORMA SAAS MULTI-TENANT',
   logoUrl: '/justi-logo.svg',

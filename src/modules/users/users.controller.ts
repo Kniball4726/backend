@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   Patch,
@@ -82,6 +83,19 @@ export class UsersController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.usersService.resetPassword(id, dto.newPassword, user);
+  }
+
+  @Delete(':id')
+  @Roles(UserRole.ADMIN)
+  @ApiOperation({
+    summary:
+      'Eliminar permanentemente un operador (MASTER puede eliminar cualquier operador excepto a sí mismo; ADMIN solo CASHIER/CRM de su empresa)',
+  })
+  delete(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<{ deleted: boolean; id: string; email: string }> {
+    return this.usersService.delete(id, user);
   }
 
   @Get()

@@ -6,39 +6,20 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectConnection } from '@nestjs/mongoose';
-import { Connection, Types } from 'mongoose';
+import { Connection } from 'mongoose';
 import { generateQrDataUri } from '../../../common/helpers/qr-svg.helper';
-import { COLLECTION_NAMES } from '../../../database/json-schemas/constants';
 import { MercadoPagoSettings, SettingsService } from '../../master/services/settings.service';
+import {
+  ApprovedWebhookPayment,
+  CreateQrOrderParams,
+  QrOrderResult,
+} from '../domain/mercadopago.types';
+import {
+  buildPreferencePayload,
+  resolveBrandDescriptor,
+} from '../helpers/mercadopago.helper';
 
-export interface CreateQrOrderParams {
-  totalPesos: number;
-  title?: string;
-  externalReference: string;
-  cashierBranch?: string;
-  cashierName?: string;
-  companyId?: string | null;
-}
-
-export interface QrOrderResult {
-  isAvailable: boolean;
-  message?: string;
-  externalReference: string;
-  qrData?: string;
-  qrImageUrl?: string;
-  initPoint?: string;
-  status: 'pending' | 'approved' | 'rejected' | 'disabled';
-}
-
-export interface ApprovedWebhookPayment {
-  paymentId: string;
-  externalReference: string;
-  status: string;
-  paymentMethodId?: string;
-  amount?: number;
-  dateApproved?: string;
-  recordedAt: number;
-}
+export { ApprovedWebhookPayment, CreateQrOrderParams, QrOrderResult };
 
 @Injectable()
 export class MercadoPagoPosService {
@@ -49,41 +30,6 @@ export class MercadoPagoPosService {
     private readonly settingsService: SettingsService,
     @Optional() @InjectConnection() private readonly connection?: Connection,
   ) {}
-
-  private async resolveBrandDescriptor(companyId?: string | null): Promise<{
-    brandName: string;
-    statementDescriptor: string;
-  }> {
-    let brandName = 'JustiMobile';
-    if (this.connection?.db) {
-      try {
-        if (companyId && Types.ObjectId.isValid(companyId)) {
-          const company = await this.connection.db
-            .collection(COLLECTION_NAMES.COMPANIES)
-            .findOne(
-              { _id: new Types.ObjectId(companyId) },
-              { projection: { name: 1, legalName: 1 } },
-            );
-          if (company?.name) brandName = String(company.name);
-        } else if (typeof this.settingsService.getSettings === 'function') {
-          const settings = await this.settingsService.getSettings();
-          if (settings?.businessName) brandName = settings.businessName;
-        }
-      } catch {
-        // Fallback silencioso a marca default
-      }
-    }
-    const statementDescriptor =
-      brandName
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .replace(/[^A-Za-z0-9 ]/g, '')
-        .trim()
-        .toUpperCase()
-        .slice(0, 13) || 'JUSTIMOBILE';
-
-    return { brandName, statementDescriptor };
-  }
 
   private pruneConfirmedPayments(): void {
     const cutoff = Date.now() - 60 * 60 * 1000;
@@ -183,29 +129,19 @@ export class MercadoPagoPosService {
       process.env.MERCADOPAGO_WEBHOOK_URL ||
       'https://justimobileapi.onrender.com/api/v1/sales/mercadopago/webhook';
 
-    const { brandName, statementDescriptor } = await this.resolveBrandDescriptor(
+    const { brandName, statementDescriptor } = await resolveBrandDescriptor(
+      this.connection,
+      this.settingsService,
       params.companyId,
     );
 
     try {
-      const preferencePayload = {
-        items: [
-          {
-            title: params.title || `Compra ${brandName}`,
-            quantity: 1,
-            currency_id: 'ARS',
-            unit_price: Number(params.totalPesos.toFixed(2)),
-          },
-        ],
-        external_reference: params.externalReference,
-        statement_descriptor: statementDescriptor,
-        notification_url: notificationUrl,
-        metadata: {
-          branch: params.cashierBranch || 'LOCALES',
-          cashier: params.cashierName || 'Operador POS',
-          companyId: params.companyId || null,
-        },
-      };
+      const preferencePayload = buildPreferencePayload(
+        params,
+        brandName,
+        statementDescriptor,
+        notificationUrl,
+      );
 
       const res = await this.fetchWithTimeout(
         'https://api.mercadopago.com/checkout/preferences',

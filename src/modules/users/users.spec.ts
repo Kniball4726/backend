@@ -17,6 +17,7 @@ describe('Users Module (UsersService)', () => {
       findOne: jest.fn(),
       findById: jest.fn(),
       findByIdAndUpdate: jest.fn(),
+      findByIdAndDelete: jest.fn(),
       find: jest.fn(),
       create: jest.fn(),
     };
@@ -371,6 +372,104 @@ describe('Users Module (UsersService)', () => {
           },
         },
       );
+    });
+
+    describe('Eliminación de Operadores (delete)', () => {
+      it('debe permitir al usuario MASTER eliminar un operador CASHIER o CRM', async () => {
+        const targetId = new Types.ObjectId().toString();
+        const masterSub = new Types.ObjectId().toString();
+
+        mockUserModel.findById.mockReturnValue({
+          lean: jest.fn().mockResolvedValue({
+            _id: new Types.ObjectId(targetId),
+            email: 'cajero.eliminar@justimobile.com',
+            fullName: 'Cajero Eliminar',
+            role: UserRole.CASHIER,
+            companyId: new Types.ObjectId(),
+          }),
+        });
+        mockUserModel.findByIdAndDelete.mockReturnValue({
+          exec: jest.fn().mockResolvedValue(undefined),
+        });
+
+        const result = await usersService.delete(targetId, {
+          sub: masterSub,
+          email: 'master@justimobile.com',
+          fullName: 'Master Owner',
+          role: UserRole.MASTER,
+          branch: BranchName.LOCALES,
+          companyId: null,
+        });
+
+        expect(result.deleted).toBe(true);
+        expect(result.id).toBe(targetId);
+        expect(mockUserModel.findByIdAndDelete).toHaveBeenCalledWith(targetId);
+      });
+
+      it('debe impedir que un usuario se elimine a sí mismo', async () => {
+        const masterSub = new Types.ObjectId().toString();
+
+        await expect(
+          usersService.delete(masterSub, {
+            sub: masterSub,
+            email: 'master@justimobile.com',
+            fullName: 'Master Owner',
+            role: UserRole.MASTER,
+            branch: BranchName.LOCALES,
+            companyId: null,
+          }),
+        ).rejects.toThrow(BadRequestException);
+      });
+
+      it('debe impedir que se elimine a un usuario con rol MASTER', async () => {
+        const targetId = new Types.ObjectId().toString();
+        const otherMasterSub = new Types.ObjectId().toString();
+
+        mockUserModel.findById.mockReturnValue({
+          lean: jest.fn().mockResolvedValue({
+            _id: new Types.ObjectId(targetId),
+            email: 'master2@justimobile.com',
+            role: UserRole.MASTER,
+          }),
+        });
+
+        await expect(
+          usersService.delete(targetId, {
+            sub: otherMasterSub,
+            email: 'master1@justimobile.com',
+            fullName: 'Master 1',
+            role: UserRole.MASTER,
+            branch: BranchName.LOCALES,
+            companyId: null,
+          }),
+        ).rejects.toThrow(BadRequestException);
+      });
+
+      it('debe impedir que un ADMIN elimine a otro ADMIN o a un operador de otra empresa', async () => {
+        const targetId = new Types.ObjectId().toString();
+        const companyA = new Types.ObjectId().toString();
+        const companyB = new Types.ObjectId().toString();
+
+        mockUserModel.findById.mockReturnValue({
+          lean: jest.fn().mockResolvedValue({
+            _id: new Types.ObjectId(targetId),
+            email: 'cajero@otra.com',
+            role: UserRole.CASHIER,
+            companyId: new Types.ObjectId(companyB),
+          }),
+        });
+
+        await expect(
+          usersService.delete(targetId, {
+            sub: new Types.ObjectId().toString(),
+            email: 'admin@mia.com',
+            fullName: 'Admin Mia',
+            role: UserRole.ADMIN,
+            branch: BranchName.LOCALES,
+            companyId: companyA,
+          }),
+        ).rejects.toThrow(ForbiddenException);
+      });
     });
   });
 });

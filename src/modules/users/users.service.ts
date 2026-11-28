@@ -216,6 +216,65 @@ export class UsersService {
     return { updated: true };
   }
 
+  async delete(
+    userId: string,
+    requester?: AuthenticatedUser | UserRole,
+  ): Promise<{ deleted: boolean; id: string; email: string }> {
+    if (!Types.ObjectId.isValid(userId)) {
+      throw new NotFoundException('ID de usuario inválido');
+    }
+
+    const { role: requesterRole, user: requesterUser } =
+      normalizeUserRequester(requester);
+
+    if (requesterUser?.sub === userId) {
+      throw new BadRequestException(
+        'No puedes eliminar tu propia cuenta de usuario activa.',
+      );
+    }
+
+    const existing = await this.userModel.findById(userId).lean();
+    if (!existing) {
+      throw new NotFoundException('Usuario no encontrado');
+    }
+
+    if (existing.role === UserRole.MASTER) {
+      throw new BadRequestException(
+        'No se puede eliminar un usuario con rol MASTER.',
+      );
+    }
+
+    assertCanManageUserRole(existing.role, requesterRole);
+    assertSameTenant(
+      existing.companyId,
+      requesterUser,
+      'No tienes permiso para eliminar operadores de otra empresa.',
+    );
+
+    await this.userModel.findByIdAndDelete(userId).exec();
+
+    if (requesterUser) {
+      await this.auditService?.recordAuditLog({
+        action: 'USER_DELETED',
+        actor: requesterUser,
+        targetCollection: 'users',
+        targetId: userId,
+        companyId: existing.companyId ? String(existing.companyId) : null,
+        metadata: {
+          targetEmail: existing.email,
+          targetFullName: existing.fullName,
+          targetRole: existing.role,
+        },
+      });
+    }
+
+    return {
+      deleted: true,
+      id: userId,
+      email: existing.email,
+    };
+  }
+
   async updatePasswordHash(
     userId: string,
     passwordHash: string,

@@ -45,7 +45,7 @@ describe('Companies & Multi-Tenant Branding Service', () => {
       mockCompaniesCol.findOne.mockResolvedValue(null);
       const branding = await companiesService.getPublicBranding();
 
-      expect(branding.companyName).toBe('Comercio Principal (SaaS)');
+      expect(branding.companyName).toBe('JustiMobile POS');
       expect(branding.logoUrl).toBe('/justi-logo.svg');
       expect(branding.status).toBe('ACTIVE');
     });
