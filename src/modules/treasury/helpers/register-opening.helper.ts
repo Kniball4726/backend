@@ -1,6 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { Types } from 'mongoose';
-import { AuthenticatedUser } from '../../../common/enums/role.enum';
+import { AuthenticatedUser, UserRole } from '../../../common/enums/role.enum';
 import { ConnectedMongoDb } from '../../../common/helpers/mongo.helper';
 
 export type CashRegistersCollection = ReturnType<ConnectedMongoDb['collection']>;
@@ -37,25 +37,34 @@ export async function resolveOpeningInitialBalanceCents(params: {
       });
     }
 
-    if (userObjId) {
-      const ownOpenRegister = await registersCol.findOne({
-        ...tenantFilter,
-        userId: userObjId,
-        boxType: 'Ventas Sucursal',
-        status: 'ABIERTA',
+    const userFilter = userObjId
+      ? { userId: userObjId }
+      : { userFullName: user.fullName };
+    const ownOpenRegister = await registersCol.findOne({
+      ...tenantFilter,
+      ...userFilter,
+      boxType: 'Ventas Sucursal',
+      status: 'ABIERTA',
+    });
+    if (ownOpenRegister) {
+      throw new BadRequestException({
+        code: 'USER_ALREADY_HAS_OPEN_REGISTER',
+        message: `El operador ${user.fullName} ya tiene una caja "Ventas Sucursal" abierta en ${ownOpenRegister.branch}. Debe cerrarla antes de abrir otra.`,
       });
-      if (ownOpenRegister) {
-        throw new BadRequestException({
-          code: 'USER_ALREADY_HAS_OPEN_REGISTER',
-          message: `El operador ${user.fullName} ya tiene una caja "Ventas Sucursal" abierta en ${ownOpenRegister.branch}. Debe cerrarla antes de abrir otra.`,
-        });
-      }
     }
 
     return 0;
   }
 
   if (boxType === 'Caja Consolidada') {
+    if (user.role === UserRole.CASHIER) {
+      throw new BadRequestException({
+        code: 'CASHIER_CANNOT_OPEN_CONSOLIDATED',
+        message:
+          'Los vendedores solo pueden abrir cajas individuales de tipo Ventas Sucursal.',
+      });
+    }
+
     const anyOpen = await registersCol.findOne({
       ...tenantFilter,
       branch,

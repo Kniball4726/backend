@@ -72,6 +72,35 @@ describe('Treasury Module (TreasuryService)', () => {
       ).rejects.toThrow(BadRequestException);
     });
 
+    it('debe permitir la apertura de caja a otro vendedor si el primer vendedor ya tiene una caja abierta', async () => {
+      const sellerBId = new Types.ObjectId();
+      const sellerB = {
+        sub: sellerBId.toString(),
+        email: 'vendedorb@justimobile.com',
+        fullName: 'Vendedor B',
+        role: UserRole.CASHIER,
+        branch: BranchName.LOCALES,
+      };
+
+      mockRegistersCol.findOne
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(null);
+      mockRegistersCol.insertOne.mockResolvedValueOnce({ acknowledged: true });
+
+      const reg = await treasuryService.openRegister(
+        {
+          boxType: 'Ventas Sucursal',
+          branch: BranchName.LOCALES,
+          observations: 'Turno Vendedor B',
+        },
+        sellerB,
+      );
+
+      expect(reg).toBeDefined();
+      expect(reg.userFullName).toBe('Vendedor B');
+      expect(reg.status).toBe('ABIERTA');
+    });
+
     it('debe impedir abrir una Caja Consolidada si todavía existen cajas abiertas en la sucursal', async () => {
       const adminUser = {
         sub: new Types.ObjectId().toString(),

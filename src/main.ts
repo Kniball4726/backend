@@ -1,5 +1,6 @@
 import fastifyCompress from '@fastify/compress';
 import fastifyHelmet from '@fastify/helmet';
+import fastifyStatic from '@fastify/static';
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
@@ -9,7 +10,9 @@ import {
 } from '@nestjs/platform-fastify';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { randomUUID } from 'crypto';
+import { existsSync } from 'fs';
 import { patchNestJsSwagger } from 'nestjs-zod';
+import { join } from 'path';
 import { AppModule } from './app.module';
 
 async function bootstrap() {
@@ -72,9 +75,13 @@ async function bootstrap() {
       ? {
           directives: {
             defaultSrc: ["'self'"],
-            imgSrc: ["'self'", 'data:', 'https:'],
-            styleSrc: ["'self'", "'unsafe-inline'"],
-            scriptSrc: ["'self'"],
+            imgSrc: ["'self'", 'data:', 'https:', 'blob:'],
+            styleSrc: ["'self'", "'unsafe-inline'", 'https:'],
+            scriptSrc: ["'self'", "'unsafe-inline'"],
+            fontSrc: ["'self'", 'data:', 'https:'],
+            connectSrc: ["'self'", 'https:', 'wss:'],
+            workerSrc: ["'self'", 'blob:'],
+            manifestSrc: ["'self'"],
           },
         }
       : false,
@@ -82,6 +89,44 @@ async function bootstrap() {
   await app.register(fastifyCompress, {
     encodings: ['gzip', 'deflate'],
   });
+
+  // Servir frontend compilado (SPA / PWA) si existe el directorio dist de mobile
+  const customStaticRoot = configService.get<string>('STATIC_ROOT_PATH');
+  const candidateStaticRoots = [
+    customStaticRoot,
+    join(process.cwd(), 'apps/mobile/dist'),
+    join(process.cwd(), '../mobile/dist'),
+    join(__dirname, '../../mobile/dist'),
+    join(__dirname, '../../../apps/mobile/dist'),
+  ].filter((p): p is string => Boolean(p && existsSync(p)));
+
+  const staticRoot = candidateStaticRoots[0];
+  if (staticRoot) {
+    logger.log(`Sirviendo aplicación SPA/PWA desde: ${staticRoot}`);
+    await app.register(fastifyStatic, {
+      root: staticRoot,
+      prefix: '/',
+      wildcard: false,
+    });
+
+    // Fallback SPA: las rutas del frontend se resuelven hacia index.html
+    fastify.setNotFoundHandler((request: any, reply: any) => {
+      const url = String(request.raw?.url || request.url || '');
+      if (
+        url.startsWith('/api/') ||
+        url.startsWith('/docs') ||
+        url === '/api' ||
+        url === '/docs'
+      ) {
+        return reply.status(404).send({
+          statusCode: 404,
+          error: 'Not Found',
+          message: `Ruta ${request.method} ${url} no encontrada`,
+        });
+      }
+      return reply.sendFile('index.html');
+    });
+  }
 
   const rawCorsOrigins = configService.get<string>('CORS_ORIGINS', '');
   const allowedOrigins = rawCorsOrigins
