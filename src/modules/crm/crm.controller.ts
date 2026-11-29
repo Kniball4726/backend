@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   Patch,
@@ -21,7 +22,11 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { resolveScopedCompanyId } from '../../common/helpers/tenant.helper';
 import { CrmService } from './crm.service';
-import { AssignDiscountDto, CreateOrLoadCustomerDto } from './dto/customer.dto';
+import {
+  AssignDiscountDto,
+  CreateOrLoadCustomerDto,
+  UpdateCustomerDto,
+} from './dto/customer.dto';
 
 @ApiTags('CRM (Clientes y Asignación de Descuentos de 1 Uso)')
 @ApiBearerAuth()
@@ -66,6 +71,41 @@ export class CrmController {
     return this.crmService.assignDiscount(
       id,
       dto,
+      user.sub,
+      resolveScopedCompanyId(user),
+    );
+  }
+
+  @Patch(':id')
+  @Roles(UserRole.CRM, UserRole.ADMIN)
+  @ApiOperation({
+    summary:
+      'Modificar datos del cliente (nombres, mail, descuento, DNI, etc.) [Rol: CRM, ADMIN]',
+  })
+  update(
+    @Param('id') id: string,
+    @Body() dto: UpdateCustomerDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.crmService.updateCustomer(
+      id,
+      dto,
+      user.sub,
+      resolveScopedCompanyId(user),
+    );
+  }
+
+  @Delete(':id')
+  @Roles(UserRole.CRM, UserRole.ADMIN)
+  @ApiOperation({
+    summary: 'Eliminar cliente del CRM [Rol: CRM, ADMIN]',
+  })
+  delete(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.crmService.deleteCustomer(
+      id,
       user.sub,
       resolveScopedCompanyId(user),
     );

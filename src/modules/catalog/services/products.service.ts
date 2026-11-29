@@ -6,6 +6,7 @@ import {
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import {
+  applyTenantCatalogFilter,
   applyTenantFilter,
   parseCompanyObjectId,
 } from '../../../common/helpers/tenant.helper';
@@ -74,7 +75,6 @@ export class ProductsService {
     companyId?: string | null,
   ) {
     const filter: Record<string, unknown> = {};
-    applyTenantFilter(filter, companyId);
     if (!includeInactive) {
       filter.isActive = true;
     }
@@ -83,10 +83,23 @@ export class ProductsService {
       filter.categoryId = new Types.ObjectId(categoryId);
     }
 
+    applyTenantCatalogFilter(filter, companyId);
+
     if (search && search.trim().length > 0) {
       const escaped = search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const regex = new RegExp(escaped, 'i');
-      filter.$or = [{ name: regex }, { sku: regex }, { barcode: regex }];
+      const searchCondition = {
+        $or: [{ name: regex }, { sku: regex }, { barcode: regex }],
+      };
+      if (Array.isArray(filter.$and)) {
+        filter.$and.push(searchCondition);
+      } else if (filter.$or) {
+        const existingOr = filter.$or;
+        delete filter.$or;
+        filter.$and = [{ $or: existingOr }, searchCondition];
+      } else {
+        filter.$or = searchCondition.$or;
+      }
     }
 
     return this.productModel.find(filter).sort({ name: 1 }).lean();
@@ -115,7 +128,7 @@ export class ProductsService {
       barcode: { $in: Array.from(barcodeCandidates) },
       isActive: true,
     };
-    applyTenantFilter(barcodeFilter, companyId);
+    applyTenantCatalogFilter(barcodeFilter, companyId);
 
     let product = await this.productModel.findOne(barcodeFilter).lean();
 
@@ -125,7 +138,7 @@ export class ProductsService {
         sku: cleanCode.toUpperCase(),
         isActive: true,
       };
-      applyTenantFilter(skuFilter, companyId);
+      applyTenantCatalogFilter(skuFilter, companyId);
       product = await this.productModel.findOne(skuFilter).lean();
     }
 
@@ -160,7 +173,14 @@ export class ProductsService {
     const updated = companyObjId
       ? await this.productModel
           .findOneAndUpdate(
-            { _id: new Types.ObjectId(id), companyId: companyObjId },
+            {
+              _id: new Types.ObjectId(id),
+              $or: [
+                { companyId: companyObjId },
+                { companyId: null },
+                { companyId: { $exists: false } },
+              ],
+            },
             { $set: updatePayload },
             { new: true },
           )
@@ -184,7 +204,14 @@ export class ProductsService {
     const updated = companyObjId
       ? await this.productModel
           .findOneAndUpdate(
-            { _id: new Types.ObjectId(id), companyId: companyObjId },
+            {
+              _id: new Types.ObjectId(id),
+              $or: [
+                { companyId: companyObjId },
+                { companyId: null },
+                { companyId: { $exists: false } },
+              ],
+            },
             { $set: { isActive: false } },
             { new: true },
           )

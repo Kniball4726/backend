@@ -52,3 +52,31 @@ export const AssignDiscountSchema = z.object({
 });
 
 export class AssignDiscountDto extends createZodDto(AssignDiscountSchema) {}
+
+export const UpdateCustomerSchema = z.object({
+  fullName: z
+    .string()
+    .min(2, 'El nombre del cliente debe tener al menos 2 caracteres')
+    .trim()
+    .optional(),
+  email: z
+    .string()
+    .email('Debe proporcionar un correo electrónico válido')
+    .toLowerCase()
+    .trim()
+    .optional(),
+  discountPercentage: z
+    .number()
+    .int('El porcentaje de descuento debe ser un número entero')
+    .min(0, 'El descuento mínimo es 0%')
+    .max(100, 'El descuento máximo es 100%')
+    .optional(),
+  branch: z.enum(['LOCALES', 'CARRERAS']).optional(),
+  dni: z.string().trim().max(20).nullish(),
+  taxId: z.string().trim().max(20).nullish(),
+  ivaCondition: IvaConditionEnum.optional(),
+  isActive: z.boolean().optional(),
+});
+
+export class UpdateCustomerDto extends createZodDto(UpdateCustomerSchema) {}
+

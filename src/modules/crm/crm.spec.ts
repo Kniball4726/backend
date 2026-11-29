@@ -204,5 +204,67 @@ describe('CRM Module (CrmService)', () => {
         }),
       );
     });
+
+    it('debe permitir modificar los datos de un cliente existente', async () => {
+      const customerId = new Types.ObjectId().toString();
+      const customerDoc = {
+        _id: customerId,
+        fullName: 'Juan Pérez',
+        email: 'juan@test.com',
+        dni: '12345678',
+        taxId: null,
+        ivaCondition: 'CONSUMIDOR_FINAL',
+        branch: 'LOCALES',
+        activeDiscount: { isAvailable: false, percentage: 0 },
+        discountHistory: [],
+        save: jest.fn().mockResolvedValue(true),
+        toObject: function () {
+          return { ...this };
+        },
+      };
+
+      mockCustomerModel.findById = jest.fn().mockReturnValue({
+        exec: jest.fn().mockResolvedValue(customerDoc),
+      });
+
+      const updated = await crmService.updateCustomer(
+        customerId,
+        {
+          fullName: 'Juan Modificado',
+          email: 'juanmod@test.com',
+          discountPercentage: 20,
+        },
+        new Types.ObjectId().toString(),
+      );
+
+      expect(customerDoc.fullName).toBe('Juan Modificado');
+      expect(customerDoc.email).toBe('juanmod@test.com');
+      expect(customerDoc.save).toHaveBeenCalled();
+      expect(updated.fullName).toBe('Juan Modificado');
+    });
+
+    it('debe realizar soft delete (isActive = false) al eliminar un cliente', async () => {
+      const customerId = new Types.ObjectId().toString();
+      const customerDoc = {
+        _id: customerId,
+        fullName: 'Cliente A Eliminar',
+        isActive: true,
+        save: jest.fn().mockResolvedValue(true),
+      };
+
+      mockCustomerModel.findById = jest.fn().mockReturnValue({
+        exec: jest.fn().mockResolvedValue(customerDoc),
+      });
+
+      const result = await crmService.deleteCustomer(
+        customerId,
+        new Types.ObjectId().toString(),
+      );
+
+      expect(customerDoc.isActive).toBe(false);
+      expect(customerDoc.save).toHaveBeenCalled();
+      expect(result.success).toBe(true);
+      expect(result.message).toContain('eliminado correctamente');
+    });
   });
 });

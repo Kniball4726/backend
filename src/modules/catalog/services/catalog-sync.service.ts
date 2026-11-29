@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
-import { applyTenantFilter } from '../../../common/helpers/tenant.helper';
+import { applyTenantCatalogFilter } from '../../../common/helpers/tenant.helper';
 import { Category, CategoryDocument } from '../schemas/category.schema';
 import { Product, ProductDocument } from '../schemas/product.schema';
 
@@ -17,7 +17,7 @@ export class CatalogSyncService {
   async syncCatalogDelta(updatedSince?: string, companyId?: string | null) {
     const serverTime = new Date();
     const filter: Record<string, unknown> = {};
-    applyTenantFilter(filter, companyId);
+    applyTenantCatalogFilter(filter, companyId);
 
     if (updatedSince) {
       const parsedDate = new Date(updatedSince);

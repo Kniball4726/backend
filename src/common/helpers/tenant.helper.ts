@@ -119,6 +119,41 @@ export function applyTenantFilter(
   return filter;
 }
 
+/**
+ * Aplica filtro multi-tenant para catálogo (productos y categorías).
+ * Permite acceder a los productos propios de la empresa Y a los productos/categorías base
+ * que tienen companyId: null o inexistente (catálogo global cargado previamente).
+ */
+export function applyTenantCatalogFilter(
+  filter: Record<string, unknown>,
+  companyId?: string | null,
+): Record<string, unknown> {
+  const companyObjId = parseCompanyObjectId(companyId);
+  if (!companyObjId) {
+    return filter;
+  }
+
+  const tenantCondition = {
+    $or: [
+      { companyId: companyObjId },
+      { companyId: null },
+      { companyId: { $exists: false } },
+    ],
+  };
+
+  if (Array.isArray(filter.$and)) {
+    filter.$and.push(tenantCondition);
+  } else if (filter.$or) {
+    const existingOr = filter.$or;
+    delete filter.$or;
+    filter.$and = [{ $or: existingOr }, tenantCondition];
+  } else {
+    filter.$or = tenantCondition.$or;
+  }
+
+  return filter;
+}
+
 export function assertSameTenant(
   resourceCompanyId: unknown,
   actor?: AuthenticatedUser | null,

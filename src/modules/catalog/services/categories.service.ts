@@ -8,6 +8,7 @@ import {
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import {
+  applyTenantCatalogFilter,
   applyTenantFilter,
   parseCompanyObjectId,
 } from '../../../common/helpers/tenant.helper';
@@ -46,7 +47,7 @@ export class CategoriesService {
 
   async findAllCategories(companyId?: string | null) {
     const filter: Record<string, unknown> = { isActive: true };
-    applyTenantFilter(filter, companyId);
+    applyTenantCatalogFilter(filter, companyId);
     return this.categoryModel
       .find(filter)
       .sort({ sortOrder: 1, name: 1 })

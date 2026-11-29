@@ -12,7 +12,11 @@ import {
   assertMasterCrmRules,
   buildNewCustomerDoc,
 } from './domain/crm-discount.domain';
-import { AssignDiscountDto, CreateOrLoadCustomerDto } from './dto/customer.dto';
+import {
+  AssignDiscountDto,
+  CreateOrLoadCustomerDto,
+  UpdateCustomerDto,
+} from './dto/customer.dto';
 import {
   ConsumedCustomerDiscount,
   consumeDiscountInTransaction,
@@ -152,6 +156,99 @@ export class CrmService {
 
     await customer.save();
     return customer.toObject();
+  }
+
+  async updateCustomer(
+    customerId: string,
+    dto: UpdateCustomerDto,
+    actorId: string,
+    companyId?: string | null,
+  ) {
+    if (!Types.ObjectId.isValid(customerId)) {
+      throw new NotFoundException('ID de cliente inválido');
+    }
+
+    if (dto.discountPercentage !== undefined && dto.discountPercentage > 0) {
+      await this.validateMasterCrmRules(dto.discountPercentage);
+    }
+
+    const companyObjId = parseCompanyObjectId(companyId);
+    const customer = companyObjId
+      ? await this.customerModel
+          .findOne({
+            _id: new Types.ObjectId(customerId),
+            companyId: companyObjId,
+          })
+          .exec()
+      : await this.customerModel.findById(customerId).exec();
+
+    if (!customer) {
+      throw new NotFoundException('Cliente no encontrado en el CRM');
+    }
+
+    if (dto.fullName !== undefined) {
+      customer.fullName = dto.fullName.trim();
+    }
+    if (dto.email !== undefined) {
+      customer.email = dto.email.toLowerCase().trim();
+    }
+    if (dto.branch !== undefined) {
+      customer.branch = dto.branch;
+    }
+    if (dto.dni !== undefined) {
+      customer.dni = dto.dni?.trim() || null;
+    }
+    if (dto.taxId !== undefined) {
+      customer.taxId = dto.taxId?.trim() || null;
+    }
+    if (dto.ivaCondition !== undefined) {
+      customer.ivaCondition = dto.ivaCondition;
+    }
+    if (dto.isActive !== undefined) {
+      customer.isActive = dto.isActive;
+    }
+    if (dto.discountPercentage !== undefined) {
+      applyAssignedDiscountToCustomer(customer, {
+        discountPercentage: dto.discountPercentage,
+        crmUserId: actorId,
+        forceAvailable: true,
+      });
+    }
+
+    await customer.save();
+    return customer.toObject();
+  }
+
+  async deleteCustomer(
+    customerId: string,
+    actorId: string,
+    companyId?: string | null,
+  ) {
+    if (!Types.ObjectId.isValid(customerId)) {
+      throw new NotFoundException('ID de cliente inválido');
+    }
+
+    const companyObjId = parseCompanyObjectId(companyId);
+    const customer = companyObjId
+      ? await this.customerModel
+          .findOne({
+            _id: new Types.ObjectId(customerId),
+            companyId: companyObjId,
+          })
+          .exec()
+      : await this.customerModel.findById(customerId).exec();
+
+    if (!customer) {
+      throw new NotFoundException('Cliente no encontrado en el CRM');
+    }
+
+    customer.isActive = false;
+    await customer.save();
+
+    return {
+      success: true,
+      message: `Cliente "${customer.fullName}" eliminado correctamente`,
+    };
   }
 
   async searchForPos(
