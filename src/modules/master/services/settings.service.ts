@@ -161,6 +161,7 @@ export class SettingsService implements OnModuleInit {
         return decryptIntegrationSecrets(
           key,
           company[key] as NonNullable<GlobalSystemSettings[K]>,
+          companyId,
         );
       }
       if (company && !company.isDefault) {

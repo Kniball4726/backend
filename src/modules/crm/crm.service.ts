@@ -1,7 +1,6 @@
 import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { ClientSession, Model, Types } from 'mongoose';
-import { escapeRegex } from '../../common/helpers/mongo.helper';
 import {
   applyTenantFilter,
   parseCompanyObjectId,
@@ -23,6 +22,10 @@ import {
   restoreDiscountInTransaction,
 } from './helpers/crm-discount-transaction.helper';
 import { Customer, CustomerDocument } from './schemas/customer.schema';
+import {
+  findCustomerById,
+  searchCustomersForPos,
+} from './services/crm-query.service';
 
 @Injectable()
 export class CrmService {
@@ -221,7 +224,6 @@ export class CrmService {
 
   async deleteCustomer(
     customerId: string,
-    actorId: string,
     companyId?: string | null,
   ) {
     if (!Types.ObjectId.isValid(customerId)) {
@@ -257,55 +259,17 @@ export class CrmService {
     companyId?: string | null,
     options?: { branch?: string; limit?: number; page?: number },
   ) {
-    const filter: Record<string, unknown> = { isActive: true };
-    applyTenantFilter(filter, companyId);
-
-    if (
-      options?.branch &&
-      (options.branch.toUpperCase() === 'LOCALES' ||
-        options.branch.toUpperCase() === 'CARRERAS')
-    ) {
-      filter.branch = options.branch.toUpperCase();
-    }
-
-    if (query && query.trim().length > 0) {
-      const regex = new RegExp(escapeRegex(query.trim()), 'i');
-      filter.$or = [
-        { fullName: regex },
-        { email: regex },
-        { dni: regex },
-        { taxId: regex },
-      ];
-    }
-    if (onlyWithActiveDiscount) {
-      filter['activeDiscount.isAvailable'] = true;
-    }
-
-    const safeLimit = Math.min(Math.max(1, Number(options?.limit) || 100), 500);
-    const safePage = Math.max(1, Number(options?.page) || 1);
-    const skip = (safePage - 1) * safeLimit;
-
-    const queryChain = this.customerModel.find(filter).sort({ updatedAt: -1 });
-    if (skip > 0 && typeof queryChain.skip === 'function') {
-      queryChain.skip(skip);
-    }
-    return queryChain.limit(safeLimit).lean();
+    return searchCustomersForPos(
+      this.customerModel,
+      query,
+      onlyWithActiveDiscount,
+      companyId,
+      options,
+    );
   }
 
   async findById(customerId: string, companyId?: string | null) {
-    if (!Types.ObjectId.isValid(customerId)) {
-      throw new NotFoundException('ID de cliente inválido');
-    }
-    const companyObjId = parseCompanyObjectId(companyId);
-    const customer = companyObjId
-      ? await this.customerModel
-          .findOne({ _id: new Types.ObjectId(customerId), companyId: companyObjId })
-          .lean()
-      : await this.customerModel.findById(customerId).lean();
-    if (!customer) {
-      throw new NotFoundException('Cliente no encontrado en el CRM');
-    }
-    return customer;
+    return findCustomerById(this.customerModel, customerId, companyId);
   }
 
   consumeCustomerDiscountInTransaction(

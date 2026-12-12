@@ -21,6 +21,7 @@ import {
   resolveJwtSecret,
 } from './helpers/crypto.helper';
 import {
+  assertActorTenantScope,
   assertCompanyIsActive,
   computeNetCashDrawerCents,
   invalidateCompanyStatusCache,
@@ -32,7 +33,6 @@ import { ApiKeysService } from '../modules/master/services/api-keys.service';
 import { SalesService } from '../modules/sales/sales.service';
 import { TreasuryService } from '../modules/treasury/treasury.service';
 import { CreateUserSchema } from '../modules/users/dto/user.dto';
-import { THROTTLE_LIMIT_KEY } from './decorators/throttle.decorator';
 import { AuthenticatedUser, UserRole } from './enums/role.enum';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { RateLimiterGuard } from './guards/rate-limiter.guard';
@@ -968,6 +968,23 @@ describe('Suite de Pruebas de Seguridad del Backend (OWASP API Security)', () =>
       );
     });
 
+    it('assertActorTenantScope debe rechazar un actor que intenta cambiar a otra empresa', () => {
+      const companyA = new Types.ObjectId().toString();
+      const companyB = new Types.ObjectId().toString();
+      const actor: AuthenticatedUser = {
+        sub: new Types.ObjectId().toString(),
+        email: 'admin-a@empresa.com',
+        fullName: 'Admin A',
+        role: UserRole.ADMIN,
+        companyId: companyA,
+      };
+
+      expect(() => assertActorTenantScope(actor, companyB)).toThrow(
+        ForbiddenException,
+      );
+      expect(assertActorTenantScope(actor, companyA)).toBe(companyA);
+    });
+
     it('JwtAuthGuard debe aceptar X-Company-Id solo para MASTER humano e ignorarlo para otros roles', async () => {
       const targetCompany = new Types.ObjectId().toString();
       const adminOwnCompany = new Types.ObjectId().toString();
@@ -977,7 +994,17 @@ describe('Suite de Pruebas de Seguridad del Backend (OWASP API Security)', () =>
         .mockResolvedValue(true);
 
       try {
-        const guard = new JwtAuthGuard({ db: undefined } as any);
+        const guard = new JwtAuthGuard({
+          db: {
+            collection: jest.fn().mockReturnValue({
+              findOne: jest.fn().mockResolvedValue({
+                _id: new Types.ObjectId(targetCompany),
+                name: 'Empresa objetivo',
+                status: 'ACTIVE',
+              }),
+            }),
+          },
+        } as any);
 
         const masterCtx = createMockExecutionContext({
           headers: { 'x-company-id': targetCompany },

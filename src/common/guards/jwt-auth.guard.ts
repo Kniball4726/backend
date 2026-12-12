@@ -92,9 +92,20 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
           ? rawHeaderCompany[0]
           : rawHeaderCompany;
         if (headerCompanyId && Types.ObjectId.isValid(headerCompanyId.trim())) {
+          const targetCompanyId = headerCompanyId.trim();
+          const company = await this.connection.db
+            ?.collection(COLLECTION_NAMES.COMPANIES)
+            .findOne({ _id: new Types.ObjectId(targetCompanyId) });
+          if (!company) {
+            throw new UnauthorizedException(
+              'La empresa seleccionada no existe o no está disponible.',
+            );
+          }
+          await assertCompanyIsActive(this.connection?.db, targetCompanyId);
           request.user = {
             ...request.user,
-            companyId: headerCompanyId.trim(),
+            companyId: targetCompanyId,
+            companyName: typeof company.name === 'string' ? company.name : null,
           };
         }
       } else {

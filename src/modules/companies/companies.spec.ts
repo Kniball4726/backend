@@ -141,7 +141,7 @@ describe('Companies & Multi-Tenant Branding Service', () => {
       });
       mockCompaniesCol.updateOne.mockResolvedValue({ modifiedCount: 1 });
 
-      const updated = await companiesService.updateBranding(
+      await companiesService.updateBranding(
         companyId.toString(),
         {
           companyName: 'Comercio Modelo Plus',
@@ -170,7 +170,7 @@ describe('Companies & Multi-Tenant Branding Service', () => {
       });
       mockCompaniesCol.updateOne.mockResolvedValue({ modifiedCount: 1 });
 
-      const result = await companiesService.toggleStatus(
+      await companiesService.toggleStatus(
         companyId.toString(),
         mockActor,
       );

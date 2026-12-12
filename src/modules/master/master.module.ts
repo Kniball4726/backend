@@ -6,6 +6,7 @@ import { ApiKeysService } from './services/api-keys.service';
 import { AuditService } from './services/audit.service';
 import { MercadoPagoMasterService } from './services/mercadopago-master.service';
 import { SettingsService } from './services/settings.service';
+import { WebhookDeliveryService } from './services/webhook-delivery.service';
 import { WebhooksService } from './services/webhooks.service';
 
 @Global()
@@ -15,6 +16,7 @@ import { WebhooksService } from './services/webhooks.service';
     AuditService,
     SettingsService,
     ApiKeysService,
+    WebhookDeliveryService,
     WebhooksService,
     MercadoPagoMasterService,
     AfipMasterService,
@@ -24,6 +26,7 @@ import { WebhooksService } from './services/webhooks.service';
     AuditService,
     SettingsService,
     ApiKeysService,
+    WebhookDeliveryService,
     WebhooksService,
     MercadoPagoMasterService,
     AfipMasterService,

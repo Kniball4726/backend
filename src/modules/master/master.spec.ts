@@ -14,8 +14,8 @@ import { inspectX509Certificate } from './domain/afip-secrets.mapper';
 import { AfipMasterService } from './services/afip-master.service';
 import { ApiKeysService } from './services/api-keys.service';
 import { AuditService } from './services/audit.service';
-import { MercadoPagoMasterService } from './services/mercadopago-master.service';
 import { SettingsService } from './services/settings.service';
+import { WebhookDeliveryService } from './services/webhook-delivery.service';
 import { WebhooksService } from './services/webhooks.service';
 
 describe('Master Module (ApiKeysService & Security)', () => {
@@ -284,7 +284,7 @@ describe('Master Module (ApiKeysService & Security)', () => {
         role: UserRole.MASTER,
       };
 
-      const res = await afipMasterService.updateSettings(
+      await afipMasterService.updateSettings(
         {
           isEnabled: true,
           isProduction: true,
@@ -307,19 +307,12 @@ describe('Master Module (ApiKeysService & Security)', () => {
     });
 
     it('debe devolver estructura diagnóstica completa en testConnection y reportar success=false cuando falla la red', async () => {
-      const actor = {
-        sub: new Types.ObjectId().toString(),
-        email: 'master@justimobile.com',
-        fullName: 'Master User',
-        role: UserRole.MASTER,
-      };
-
       const fetchSpy = jest
         .spyOn(globalThis, 'fetch')
         .mockRejectedValueOnce(new Error('network down'));
 
       try {
-        const result = await afipMasterService.testConnection(actor, {
+        const result = await afipMasterService.testConnection({
           cuitOverride: '20301234563',
         });
 
@@ -337,13 +330,6 @@ describe('Master Module (ApiKeysService & Security)', () => {
     });
 
     it('debe reportar success=true cuando AfipWsfeService responde todos los servidores OK', async () => {
-      const actor = {
-        sub: new Types.ObjectId().toString(),
-        email: 'master@justimobile.com',
-        fullName: 'Master User',
-        role: UserRole.MASTER,
-      };
-
       const mockWsfe = {
         checkDummy: jest.fn().mockResolvedValue({
           appServer: 'OK',
@@ -361,7 +347,7 @@ describe('Master Module (ApiKeysService & Security)', () => {
         mockWsfe as any,
       );
 
-      const result = await service.testConnection(actor, {
+      const result = await service.testConnection({
         cuitOverride: '20301234563',
         isProductionOverride: false,
       });
@@ -519,6 +505,7 @@ describe('Master Module (ApiKeysService & Security)', () => {
       const service = new WebhooksService(
         { db: { collection: jest.fn().mockReturnValue(mockWebhooksCol) } } as any,
         mockAuditService,
+        {} as any,
       );
       const actor = {
         sub: new Types.ObjectId().toString(),
@@ -561,7 +548,7 @@ describe('Master Module (ApiKeysService & Security)', () => {
       expect(created.signingSecret).toMatch(/^whsec_/);
       expect(isEncryptedSecret(inserted[0].signingSecret)).toBe(true);
 
-      const listed = await service.listWebhooks();
+      const listed = await service.listWebhooks(actor);
       expect(listed[0].signingSecret).toContain('****');
       expect(listed[0].signingSecret).not.toBe(created.signingSecret);
     });
@@ -572,10 +559,9 @@ describe('Master Module (ApiKeysService & Security)', () => {
       const findMock = jest.fn().mockReturnValue({
         toArray: jest.fn().mockResolvedValue([]),
       });
-      const service = new WebhooksService(
-        { db: { collection: jest.fn().mockReturnValue({ find: findMock }) } } as any,
-        mockAuditService,
-      );
+      const service = new WebhookDeliveryService({
+        db: { collection: jest.fn().mockReturnValue({ find: findMock }) },
+      } as any);
 
       await service.dispatchWebhookEvent(
         'sale.completed',
@@ -631,7 +617,18 @@ describe('Master Module (ApiKeysService & Security)', () => {
         }),
       );
 
-      await auditService.listAuditLogs(50, companyId.toString(), 'SALE_CANCELLED');
+      await auditService.listAuditLogs(
+        {
+          sub: new Types.ObjectId().toString(),
+          email: 'admin@empresa.com',
+          fullName: 'Admin',
+          role: UserRole.ADMIN,
+          companyId: companyId.toString(),
+        },
+        50,
+        companyId.toString(),
+        'SALE_CANCELLED',
+      );
       expect(find).toHaveBeenCalledWith({
         companyId,
         action: 'SALE_CANCELLED',
@@ -679,10 +676,53 @@ describe('Master Module (ApiKeysService & Security)', () => {
       jest.restoreAllMocks();
     });
 
+    it('debe aplicar companyId al probar y eliminar webhooks', async () => {
+      const companyA = new Types.ObjectId();
+      const webhookId = new Types.ObjectId();
+      const findOne = jest.fn().mockResolvedValue(null);
+      const findOneAndDelete = jest.fn().mockResolvedValue(null);
+      const service = new WebhooksService(
+        {
+          db: {
+            collection: jest.fn().mockReturnValue({
+              findOne,
+              findOneAndDelete,
+            }),
+          },
+        } as any,
+        { recordAuditLog: jest.fn() } as any,
+        { sendSignedWebhook: jest.fn() } as any,
+      );
+      const actor = {
+        sub: new Types.ObjectId().toString(),
+        email: 'admin-a@empresa.com',
+        fullName: 'Admin A',
+        role: UserRole.ADMIN,
+        companyId: companyA.toString(),
+      };
+
+      await expect(
+        service.testWebhook(webhookId.toString(), actor),
+      ).rejects.toThrow(NotFoundException);
+      await expect(
+        service.deleteWebhook(webhookId.toString(), actor),
+      ).rejects.toThrow(NotFoundException);
+
+      expect(findOne).toHaveBeenCalledWith({
+        _id: webhookId,
+        companyId: companyA,
+      });
+      expect(findOneAndDelete).toHaveBeenCalledWith({
+        _id: webhookId,
+        companyId: companyA,
+      });
+    });
+
     it('debe rechazar testWebhook con un ID inválido', async () => {
       const webhooksService = new WebhooksService(
         { db: { collection: jest.fn() } } as any,
         { recordAuditLog: jest.fn() } as any,
+        {} as any,
       );
 
       await expect(
@@ -695,6 +735,7 @@ describe('Master Module (ApiKeysService & Security)', () => {
       const webhooksService = new WebhooksService(
         { db: { collection: jest.fn().mockReturnValue(webhooksCol) } } as any,
         { recordAuditLog: jest.fn() } as any,
+        {} as any,
       );
 
       await expect(
@@ -716,9 +757,13 @@ describe('Master Module (ApiKeysService & Security)', () => {
         updateOne: jest.fn().mockResolvedValue({ acknowledged: true }),
       };
       const auditSvc = { recordAuditLog: jest.fn().mockResolvedValue(undefined) };
+      const connection = {
+        db: { collection: jest.fn().mockReturnValue(webhooksCol) },
+      };
       const webhooksService = new WebhooksService(
-        { db: { collection: jest.fn().mockReturnValue(webhooksCol) } } as any,
+        connection as any,
         auditSvc as any,
+        new WebhookDeliveryService(connection as any),
       );
 
       const fetchSpy = jest

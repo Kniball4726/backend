@@ -106,7 +106,6 @@ export class CrmController {
   ) {
     return this.crmService.deleteCustomer(
       id,
-      user.sub,
       resolveScopedCompanyId(user),
     );
   }

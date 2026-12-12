@@ -1,8 +1,9 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
-import { APP_FILTER, APP_PIPE } from '@nestjs/core';
+import { APP_FILTER, APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
 import { ZodValidationPipe } from 'nestjs-zod';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
+import { TenantContextInterceptor } from './common/interceptors/tenant-context.interceptor';
 import { DatabaseModule } from './database/database.module';
 import { HealthController } from './health.controller';
 import { AfipModule } from './modules/afip/afip.module';
@@ -36,6 +37,10 @@ import { UsersModule } from './modules/users/users.module';
   ],
   controllers: [HealthController],
   providers: [
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: TenantContextInterceptor,
+    },
     {
       provide: APP_PIPE,
       useClass: ZodValidationPipe,

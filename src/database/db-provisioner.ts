@@ -44,6 +44,9 @@ export async function provisionMongoDatabase(
 
   const legacyGlobalIndexes: Array<{ collection: string; indexName: string }> = [
     { collection: 'users', indexName: 'idx_users_role_active' },
+    { collection: 'users', indexName: 'idx_users_email_unique' },
+    { collection: 'sales', indexName: 'idx_sales_idempotency_unique' },
+    { collection: 'sales', indexName: 'idx_sales_receipt_unique' },
     { collection: 'categories', indexName: 'slug_1' },
     { collection: 'products', indexName: 'sku_1' },
     { collection: 'customers', indexName: 'email_1' },

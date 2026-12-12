@@ -154,7 +154,6 @@ export class AfipMasterService {
    * Ejecuta test de conexión en vivo contra los servidores de AFIP / ARCA (WSFEv1 FEDummy).
    */
   async testConnection(
-    actor: AuthenticatedUser,
     options?: { cuitOverride?: string; isProductionOverride?: boolean },
     companyId?: string,
   ): Promise<TestAfipConnectionResult> {

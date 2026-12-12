@@ -125,11 +125,10 @@ export class MasterController {
       'Probar en vivo la comunicación con servidores de AFIP / ARCA (WSAA / WSFE FEDummy) [Exclusivo MASTER]',
   })
   testAfipConnection(
-    @CurrentUser() user: AuthenticatedUser,
     @Body() dto?: TestAfipConnectionDto,
     @Query('companyId') companyId?: string,
   ) {
-    return this.masterService.testAfipConnection(user, dto, companyId);
+    return this.masterService.testAfipConnection(dto, companyId);
   }
 
   @Post('api-keys')
@@ -149,8 +148,8 @@ export class MasterController {
     summary:
       'Listar claves API creadas, sus scopes y fecha de último uso [Exclusivo MASTER]',
   })
-  listApiKeys() {
-    return this.masterService.listApiKeys();
+  listApiKeys(@CurrentUser() user: AuthenticatedUser) {
+    return this.masterService.listApiKeys(user);
   }
 
   @Patch('api-keys/:id/revoke')
@@ -189,8 +188,11 @@ export class MasterController {
 
   @Get('webhooks')
   @ApiOperation({ summary: 'Listar Webhooks configurados [Exclusivo MASTER]' })
-  listWebhooks(@Query('companyId') companyId?: string) {
-    return this.masterService.listWebhooks(companyId);
+  listWebhooks(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query('companyId') companyId?: string,
+  ) {
+    return this.masterService.listWebhooks(user, companyId);
   }
 
   @Delete('webhooks/:id')
@@ -220,11 +222,13 @@ export class MasterController {
       'Consultar bitácora de auditoría (acciones críticas y uso de API Keys) [Exclusivo MASTER]',
   })
   listAuditLogs(
+    @CurrentUser() user: AuthenticatedUser,
     @Query('limit') limit?: string,
     @Query('companyId') companyId?: string,
     @Query('action') action?: string,
   ) {
     return this.masterService.listAuditLogs(
+      user,
       limit ? Number(limit) : 100,
       companyId,
       action,

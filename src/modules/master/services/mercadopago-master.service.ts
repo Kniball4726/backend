@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectConnection } from '@nestjs/mongoose';
 import { Connection } from 'mongoose';
 import { AuthenticatedUser } from '../../../common/enums/role.enum';
@@ -23,8 +23,6 @@ export { MaskedMercadoPagoResponse };
 
 @Injectable()
 export class MercadoPagoMasterService {
-  private readonly logger = new Logger(MercadoPagoMasterService.name);
-
   constructor(
     @InjectConnection() private readonly connection: Connection,
     private readonly settingsService: SettingsService,

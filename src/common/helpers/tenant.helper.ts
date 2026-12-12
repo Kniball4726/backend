@@ -2,6 +2,7 @@ import { ForbiddenException } from '@nestjs/common';
 import { Types } from 'mongoose';
 import { AuthenticatedUser, UserRole } from '../enums/role.enum';
 import { COLLECTION_NAMES } from '../../database/json-schemas/constants';
+import { getTenantContext } from '../context/tenant-context';
 
 const COMPANY_STATUS_CACHE_TTL_MS = 15_000;
 const companyStatusCache = new Map<
@@ -106,6 +107,39 @@ export function resolveScopedCompanyId(
   return user.companyId && Types.ObjectId.isValid(user.companyId)
     ? user.companyId
     : null;
+}
+
+export function getEffectiveTenantCompanyId(
+  fallbackActor?: AuthenticatedUser | null,
+): string | null {
+  const context = getTenantContext();
+  const companyId = context?.companyId ?? fallbackActor?.companyId ?? null;
+  return companyId && Types.ObjectId.isValid(companyId) ? companyId : null;
+}
+
+export function assertActorTenantScope(
+  actor: AuthenticatedUser | null | undefined,
+  companyId?: string | null,
+): string | null {
+  if (!actor) return null;
+  const effectiveCompanyId =
+    companyId && Types.ObjectId.isValid(companyId)
+      ? companyId
+      : getEffectiveTenantCompanyId(actor);
+
+  if (actor.role !== UserRole.MASTER || actor.isApiKey) {
+    if (
+      actor.companyId &&
+      effectiveCompanyId &&
+      actor.companyId !== effectiveCompanyId
+    ) {
+      throw new ForbiddenException(
+        'No tienes permisos para acceder a datos de otra empresa.',
+      );
+    }
+  }
+
+  return effectiveCompanyId;
 }
 
 export function applyTenantFilter(

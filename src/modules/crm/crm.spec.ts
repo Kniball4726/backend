@@ -258,7 +258,6 @@ describe('CRM Module (CrmService)', () => {
 
       const result = await crmService.deleteCustomer(
         customerId,
-        new Types.ObjectId().toString(),
       );
 
       expect(customerDoc.isActive).toBe(false);

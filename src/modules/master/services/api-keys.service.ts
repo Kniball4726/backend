@@ -8,7 +8,11 @@ import { InjectConnection } from '@nestjs/mongoose';
 import { createHash, randomBytes } from 'crypto';
 import { Connection, Types } from 'mongoose';
 import { AuthenticatedUser } from '../../../common/enums/role.enum';
-import { parseCompanyObjectId } from '../../../common/helpers/tenant.helper';
+import {
+  applyTenantFilter,
+  assertActorTenantScope,
+  parseCompanyObjectId,
+} from '../../../common/helpers/tenant.helper';
 import { COLLECTION_NAMES } from '../../../database/json-schemas/constants';
 import { CreateApiKeyDto } from '../dto/master.dto';
 import { AuditService } from './audit.service';
@@ -39,9 +43,11 @@ export class ApiKeysService {
       : null;
 
     const id = new Types.ObjectId();
-    const companyObjId = parseCompanyObjectId(
-      dto.companyId ?? actor.companyId ?? null,
+    const scopedCompanyId = assertActorTenantScope(
+      actor,
+      dto.companyId ?? actor.companyId,
     );
+    const companyObjId = parseCompanyObjectId(scopedCompanyId);
     const doc = {
       _id: id,
       companyId: companyObjId,
@@ -85,10 +91,12 @@ export class ApiKeysService {
     };
   }
 
-  async listApiKeys() {
+  async listApiKeys(actor: AuthenticatedUser) {
+    const filter: Record<string, unknown> = {};
+    applyTenantFilter(filter, assertActorTenantScope(actor));
     return this.db
       .collection(COLLECTION_NAMES.API_KEYS)
-      .find({}, { projection: { keyHash: 0 } })
+      .find(filter, { projection: { keyHash: 0 } })
       .sort({ createdAt: -1 })
       .toArray();
   }
@@ -99,10 +107,14 @@ export class ApiKeysService {
     }
 
     const now = new Date();
+    const revokeFilter: Record<string, unknown> = {
+      _id: new Types.ObjectId(id),
+    };
+    applyTenantFilter(revokeFilter, assertActorTenantScope(actor));
     const res = await this.db
       .collection(COLLECTION_NAMES.API_KEYS)
       .findOneAndUpdate(
-        { _id: new Types.ObjectId(id) },
+        revokeFilter,
         { $set: { isActive: false, updatedAt: now } },
         { projection: { keyHash: 0 }, returnDocument: 'after' },
       );

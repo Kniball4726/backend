@@ -10,7 +10,7 @@ import {
   computeStaffLeaderboard,
   computeTopProducts,
 } from './bi/bi-performance.aggregator';
-import { filterSalesByBranch, resolveBiStartDate } from './bi/bi-shared.utils';
+import { filterSalesByBranch } from './bi/bi-shared.utils';
 import {
   computeBiSummary,
   computeDailyTrend,

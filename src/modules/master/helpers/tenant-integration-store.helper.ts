@@ -32,6 +32,7 @@ export async function loadTenantIntegration<K extends TenantIntegrationKey>(para
       settings = decryptIntegrationSecrets(
         key,
         targetCompany[key] as NonNullable<GlobalSystemSettings[K]>,
+        companyId,
       );
     }
     // Aislamiento estricto: si la empresa existe y no es default, no heredar GLOBAL_CONFIG de otra empresa
@@ -47,6 +48,7 @@ export async function loadTenantIntegration<K extends TenantIntegrationKey>(para
     settings = decryptIntegrationSecrets(
       key,
       (globalSettings[key] || null) as NonNullable<GlobalSystemSettings[K]> | null,
+      companyId,
     );
   }
 
@@ -98,14 +100,18 @@ export async function persistTenantIntegration<
     now,
   } = params;
 
-  const encryptedValue = encryptIntegrationSecrets(key, value);
+  const tenantEncryptedValue = encryptIntegrationSecrets(
+    key,
+    value,
+    companyId,
+  );
 
   if (companyId && Types.ObjectId.isValid(companyId)) {
     await db.collection(COLLECTION_NAMES.COMPANIES).updateOne(
       { _id: new Types.ObjectId(companyId) },
       {
         $set: {
-          [key]: encryptedValue,
+          [key]: tenantEncryptedValue,
           ...(extraCompanyFields ?? {}),
           updatedAt: now,
         },
@@ -113,9 +119,10 @@ export async function persistTenantIntegration<
     );
 
     if (targetCompany?.isDefault) {
+      const globalEncryptedValue = encryptIntegrationSecrets(key, value);
       await db.collection(COLLECTION_NAMES.SYSTEM_SETTINGS).updateOne(
         { key: 'GLOBAL_CONFIG' },
-        { $set: { [key]: encryptedValue, updatedAt: now } },
+        { $set: { [key]: globalEncryptedValue, updatedAt: now } },
         { upsert: true },
       );
       await settingsService.getSettings(true);
@@ -127,7 +134,7 @@ export async function persistTenantIntegration<
     { key: 'GLOBAL_CONFIG' },
     {
       $set: {
-        [key]: encryptedValue,
+        [key]: tenantEncryptedValue,
         updatedAt: now,
       },
     },

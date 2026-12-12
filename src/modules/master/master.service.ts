@@ -81,12 +81,10 @@ export class MasterService {
   }
 
   testAfipConnection(
-    actor: AuthenticatedUser,
     dto?: TestAfipConnectionDto,
     companyId?: string,
   ) {
     return this.afipMasterService.testConnection(
-      actor,
       {
         cuitOverride: dto?.cuitOverride ?? undefined,
         isProductionOverride: dto?.isProductionOverride,
@@ -103,8 +101,8 @@ export class MasterService {
     return this.apiKeysService.createApiKey(dto, actor);
   }
 
-  listApiKeys() {
-    return this.apiKeysService.listApiKeys();
+  listApiKeys(actor: AuthenticatedUser) {
+    return this.apiKeysService.listApiKeys(actor);
   }
 
   revokeApiKey(id: string, actor: AuthenticatedUser) {
@@ -115,8 +113,8 @@ export class MasterService {
     return this.webhooksService.createWebhook(dto, actor);
   }
 
-  listWebhooks(companyId?: string | null) {
-    return this.webhooksService.listWebhooks(companyId);
+  listWebhooks(actor: AuthenticatedUser, companyId?: string | null) {
+    return this.webhooksService.listWebhooks(actor, companyId);
   }
 
   deleteWebhook(id: string, actor: AuthenticatedUser) {
@@ -146,7 +144,12 @@ export class MasterService {
     return this.auditService.recordAuditLog(params);
   }
 
-  listAuditLogs(limit = 100, companyId?: string | null, action?: string) {
-    return this.auditService.listAuditLogs(limit, companyId, action);
+  listAuditLogs(
+    actor: AuthenticatedUser,
+    limit = 100,
+    companyId?: string | null,
+    action?: string,
+  ) {
+    return this.auditService.listAuditLogs(actor, limit, companyId, action);
   }
 }

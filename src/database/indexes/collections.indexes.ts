@@ -14,8 +14,8 @@ export const MONGO_COLLECTION_INDEXES: CollectionIndexDefinition[] = [
   // USERS
   {
     collection: COLLECTION_NAMES.USERS,
-    key: { email: 1 },
-    options: { name: 'idx_users_email_unique', unique: true },
+    key: { companyId: 1, email: 1 },
+    options: { name: 'idx_users_company_email_unique', unique: true },
   },
   {
     collection: COLLECTION_NAMES.USERS,
@@ -103,13 +103,13 @@ export const MONGO_COLLECTION_INDEXES: CollectionIndexDefinition[] = [
   // SALES (POS)
   {
     collection: COLLECTION_NAMES.SALES,
-    key: { idempotencyKey: 1 },
-    options: { name: 'idx_sales_idempotency_unique', unique: true },
+    key: { companyId: 1, idempotencyKey: 1 },
+    options: { name: 'idx_sales_company_idempotency_unique', unique: true },
   },
   {
     collection: COLLECTION_NAMES.SALES,
-    key: { receiptNumber: 1 },
-    options: { name: 'idx_sales_receipt_unique', unique: true },
+    key: { companyId: 1, receiptNumber: 1 },
+    options: { name: 'idx_sales_company_receipt_unique', unique: true },
   },
   {
     collection: COLLECTION_NAMES.SALES,

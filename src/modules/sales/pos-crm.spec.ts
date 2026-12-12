@@ -128,7 +128,7 @@ describe('POS + CRM (DB-First & Mobile-First Architecture)', () => {
       const saleIdempotencyIdx = MONGO_COLLECTION_INDEXES.find(
         (i) =>
           i.collection === COLLECTION_NAMES.SALES &&
-          i.options.name === 'idx_sales_idempotency_unique',
+          i.options.name === 'idx_sales_company_idempotency_unique',
       );
 
       expect(customerEmailIdx?.options.unique).toBe(true);

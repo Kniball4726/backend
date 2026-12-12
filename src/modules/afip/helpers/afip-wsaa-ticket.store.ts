@@ -16,6 +16,7 @@ const TA_SAFETY_MARGIN_MS = 5 * 60 * 1000; // Renovar 5 min antes de vencer
 export function getCachedWsaaTicket(
   afip: AfipSettings,
   nowMs: number = Date.now(),
+  companyId?: string | null,
 ): WsaaAccessTicket | null {
   if (!afip.wsaaToken || !afip.wsaaSign || !afip.wsaaExpiresAt) {
     return null;
@@ -24,8 +25,8 @@ export function getCachedWsaaTicket(
   if (Number.isNaN(expMs) || expMs - nowMs <= TA_SAFETY_MARGIN_MS) {
     return null;
   }
-  const token = decryptSecret(afip.wsaaToken);
-  const sign = decryptSecret(afip.wsaaSign);
+  const token = decryptSecret(afip.wsaaToken, companyId);
+  const sign = decryptSecret(afip.wsaaSign, companyId);
   if (!token || !sign) return null;
   return {
     token,
@@ -49,8 +50,8 @@ export async function persistWsaaTicket(params: {
   if (!db) return;
 
   const updateFields = {
-    'afip.wsaaToken': encryptSecret(ticket.token),
-    'afip.wsaaSign': encryptSecret(ticket.sign),
+    'afip.wsaaToken': encryptSecret(ticket.token, companyId),
+    'afip.wsaaSign': encryptSecret(ticket.sign, companyId),
     'afip.wsaaExpiresAt': ticket.expiresAt,
   };
 

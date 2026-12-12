@@ -11,7 +11,7 @@ import {
 const ENC_PREFIX = 'enc:v1:';
 const DEV_FALLBACK_ENC_SECRET = 'justimobile_dev_secrets_encryption_key_2026_pos';
 
-function deriveEncryptionKey(): Buffer {
+function deriveEncryptionKey(companyId?: string | null): Buffer {
   const raw =
     process.env.SECRETS_ENCRYPTION_KEY?.trim() ||
     process.env.JWT_ACCESS_SECRET?.trim() ||
@@ -27,7 +27,9 @@ function deriveEncryptionKey(): Buffer {
     );
   }
 
-  return createHash('sha256').update(raw).digest();
+  return createHash('sha256')
+    .update(companyId ? `${raw}:${companyId}` : raw)
+    .digest();
 }
 
 export function isEncryptedSecret(value: string | null | undefined): boolean {
@@ -40,13 +42,14 @@ export function isEncryptedSecret(value: string | null | undefined): boolean {
  */
 export function encryptSecret(
   plaintext: string | null | undefined,
+  companyId?: string | null,
 ): string | null {
   if (plaintext === null || plaintext === undefined) return null;
   const trimmed = plaintext.trim();
   if (!trimmed) return null;
   if (isEncryptedSecret(trimmed)) return trimmed;
 
-  const key = deriveEncryptionKey();
+  const key = deriveEncryptionKey(companyId);
   const iv = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', key, iv);
   const encrypted = Buffer.concat([
@@ -64,6 +67,7 @@ export function encryptSecret(
  */
 export function decryptSecret(
   stored: string | null | undefined,
+  companyId?: string | null,
 ): string | null {
   if (stored === null || stored === undefined) return null;
   if (!isEncryptedSecret(stored)) return stored;
@@ -75,42 +79,52 @@ export function decryptSecret(
   }
 
   const [ivB64, tagB64, dataB64] = parts;
-  const key = deriveEncryptionKey();
-  const decipher = createDecipheriv(
-    'aes-256-gcm',
-    key,
-    Buffer.from(ivB64, 'base64'),
-  );
-  decipher.setAuthTag(Buffer.from(tagB64, 'base64'));
-  const decrypted = Buffer.concat([
-    decipher.update(Buffer.from(dataB64, 'base64')),
-    decipher.final(),
-  ]);
-  return decrypted.toString('utf8');
+  const candidateKeys = companyId
+    ? [deriveEncryptionKey(companyId), deriveEncryptionKey()]
+    : [deriveEncryptionKey()];
+  for (const key of candidateKeys) {
+    try {
+      const decipher = createDecipheriv(
+        'aes-256-gcm',
+        key,
+        Buffer.from(ivB64, 'base64'),
+      );
+      decipher.setAuthTag(Buffer.from(tagB64, 'base64'));
+      const decrypted = Buffer.concat([
+        decipher.update(Buffer.from(dataB64, 'base64')),
+        decipher.final(),
+      ]);
+      return decrypted.toString('utf8');
+    } catch {
+      // Try the legacy/global key only when tenant key fails.
+    }
+  }
+  throw new Error('No se pudo descifrar el secreto para el tenant autenticado.');
 }
 
 export function encryptIntegrationSecrets<T extends Record<string, any>>(
   key: 'afip' | 'mercadoPago',
   value: T,
+  companyId?: string | null,
 ): T {
   if (!value || typeof value !== 'object') return value;
   const clone: Record<string, any> = { ...value };
   if (key === 'afip') {
     if ('privateKey' in clone) {
-      clone.privateKey = encryptSecret(clone.privateKey);
+      clone.privateKey = encryptSecret(clone.privateKey, companyId);
     }
     if ('wsaaToken' in clone) {
-      clone.wsaaToken = encryptSecret(clone.wsaaToken);
+      clone.wsaaToken = encryptSecret(clone.wsaaToken, companyId);
     }
     if ('wsaaSign' in clone) {
-      clone.wsaaSign = encryptSecret(clone.wsaaSign);
+      clone.wsaaSign = encryptSecret(clone.wsaaSign, companyId);
     }
   } else if (key === 'mercadoPago') {
     if ('accessToken' in clone) {
-      clone.accessToken = encryptSecret(clone.accessToken);
+      clone.accessToken = encryptSecret(clone.accessToken, companyId);
     }
     if ('webhookSecret' in clone) {
-      clone.webhookSecret = encryptSecret(clone.webhookSecret);
+      clone.webhookSecret = encryptSecret(clone.webhookSecret, companyId);
     }
   }
   return clone as T;
@@ -119,25 +133,26 @@ export function encryptIntegrationSecrets<T extends Record<string, any>>(
 export function decryptIntegrationSecrets<T extends Record<string, any>>(
   key: 'afip' | 'mercadoPago',
   value: T | null | undefined,
+  companyId?: string | null,
 ): T | null {
   if (!value || typeof value !== 'object') return (value ?? null) as T | null;
   const clone: Record<string, any> = { ...value };
   if (key === 'afip') {
     if ('privateKey' in clone) {
-      clone.privateKey = decryptSecret(clone.privateKey);
+      clone.privateKey = decryptSecret(clone.privateKey, companyId);
     }
     if ('wsaaToken' in clone) {
-      clone.wsaaToken = decryptSecret(clone.wsaaToken);
+      clone.wsaaToken = decryptSecret(clone.wsaaToken, companyId);
     }
     if ('wsaaSign' in clone) {
-      clone.wsaaSign = decryptSecret(clone.wsaaSign);
+      clone.wsaaSign = decryptSecret(clone.wsaaSign, companyId);
     }
   } else if (key === 'mercadoPago') {
     if ('accessToken' in clone) {
-      clone.accessToken = decryptSecret(clone.accessToken);
+      clone.accessToken = decryptSecret(clone.accessToken, companyId);
     }
     if ('webhookSecret' in clone) {
-      clone.webhookSecret = decryptSecret(clone.webhookSecret);
+      clone.webhookSecret = decryptSecret(clone.webhookSecret, companyId);
     }
   }
   return clone as T;

@@ -3,6 +3,7 @@ import { InjectConnection } from '@nestjs/mongoose';
 import { Connection, Types } from 'mongoose';
 import { AuthenticatedUser } from '../../../common/enums/role.enum';
 import {
+  assertActorTenantScope,
   applyTenantFilter,
   parseCompanyObjectId,
 } from '../../../common/helpers/tenant.helper';
@@ -36,10 +37,12 @@ export class AuditService {
       params.actor.sub ||
       'UNKNOWN_ACTOR';
 
-    const resolvedCompanyId =
+    const resolvedCompanyId = assertActorTenantScope(
+      params.actor,
       params.companyId !== undefined
         ? params.companyId
-        : params.actor.companyId ?? null;
+        : params.actor.companyId,
+    );
     const companyObjId = parseCompanyObjectId(resolvedCompanyId);
 
     await this.connection.db.collection(COLLECTION_NAMES.AUDIT_LOGS).insertOne({
@@ -57,12 +60,14 @@ export class AuditService {
   }
 
   async listAuditLogs(
+    actor: AuthenticatedUser,
     limit = 100,
     companyId?: string | null,
     action?: string,
   ) {
+    const scopedCompanyId = assertActorTenantScope(actor, companyId);
     const filter: Record<string, unknown> = {};
-    applyTenantFilter(filter, companyId);
+    applyTenantFilter(filter, scopedCompanyId);
     if (action && action.trim()) {
       filter.action = action.trim();
     }

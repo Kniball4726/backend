@@ -115,7 +115,11 @@ export class AfipWsaaService {
       );
     }
 
-    const cached = getCachedWsaaTicket(afip);
+    const cached = getCachedWsaaTicket(
+      afip,
+      Date.now(),
+      companyId,
+    );
     if (cached) return cached;
 
     const cuit = cleanCuit(afip.cuit) || 'unknown';
