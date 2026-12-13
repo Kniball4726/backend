@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Connection, Model, Types } from 'mongoose';
-import { UserRole } from '../../common/enums/role.enum';
+import { AuthenticatedUser } from '../../common/enums/role.enum';
 import {
   applyTenantFilter,
   parseCompanyObjectId,
@@ -35,7 +35,7 @@ export class InventoryService {
 
   async adjustStock(
     dto: AdjustStockDto,
-    userId: string,
+    user: AuthenticatedUser,
     companyId?: string | null,
   ) {
     if (!Types.ObjectId.isValid(dto.productId)) {
@@ -78,7 +78,7 @@ export class InventoryService {
             {
               ...(companyObjId ? { companyId: companyObjId } : {}),
               productId: product._id,
-              userId: new Types.ObjectId(userId),
+              userId: new Types.ObjectId(user.sub),
               type: dto.type,
               quantityDelta: dto.quantityDelta,
               previousStock,
@@ -98,13 +98,7 @@ export class InventoryService {
 
       await this.auditService?.recordAuditLog({
         action: 'INVENTORY_STOCK_ADJUSTED',
-        actor: {
-          sub: userId,
-          email: userId,
-          fullName: userId,
-          role: UserRole.ADMIN,
-          companyId: companyId ?? null,
-        },
+        actor: user,
         targetCollection: 'inventory_movements',
         targetId: dto.productId,
         companyId: companyId ?? null,

@@ -11,6 +11,7 @@ import { AuthenticatedUser } from '../../../common/enums/role.enum';
 import {
   applyTenantFilter,
   assertActorTenantScope,
+  assertCompanyIsActive,
   parseCompanyObjectId,
 } from '../../../common/helpers/tenant.helper';
 import { COLLECTION_NAMES } from '../../../database/json-schemas/constants';
@@ -48,6 +49,12 @@ export class ApiKeysService {
       dto.companyId ?? actor.companyId,
     );
     const companyObjId = parseCompanyObjectId(scopedCompanyId);
+    if (!companyObjId) {
+      throw new BadRequestException(
+        'Selecciona una empresa para crear una clave API.',
+      );
+    }
+    await assertCompanyIsActive(this.db, companyObjId.toString());
     const doc = {
       _id: id,
       companyId: companyObjId,

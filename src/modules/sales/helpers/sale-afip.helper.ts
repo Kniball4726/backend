@@ -11,7 +11,11 @@ import {
   UserRole,
 } from '../../../common/enums/role.enum';
 import { parseObjectIdOrThrow } from '../../../common/helpers/mongo.helper';
-import { assertSameTenant } from '../../../common/helpers/tenant.helper';
+import {
+  applyTenantFilter,
+  assertSameTenant,
+  resolveScopedCompanyId,
+} from '../../../common/helpers/tenant.helper';
 import { AfipInvoiceService } from '../../afip/services/afip-invoice.service';
 import { SaleDocument } from '../schemas/sale.schema';
 
@@ -102,7 +106,9 @@ export async function emitAfipInvoiceForExistingSale(params: {
 
   const saleObjectId = parseObjectIdOrThrow(saleId, 'ID de venta inválido');
 
-  const sale = await saleModel.findOne({ _id: saleObjectId }).lean();
+  const saleFilter: Record<string, unknown> = { _id: saleObjectId };
+  applyTenantFilter(saleFilter, resolveScopedCompanyId(actor));
+  const sale = await saleModel.findOne(saleFilter).lean();
   if (!sale) {
     throw new NotFoundException('Venta no encontrada');
   }
@@ -187,7 +193,9 @@ export async function emitAfipCreditNoteForExistingSale(params: {
     );
   }
   const saleObjectId = parseObjectIdOrThrow(saleId, 'ID de venta inválido');
-  const sale = await saleModel.findOne({ _id: saleObjectId }).lean();
+  const saleFilter: Record<string, unknown> = { _id: saleObjectId };
+  applyTenantFilter(saleFilter, resolveScopedCompanyId(actor));
+  const sale = await saleModel.findOne(saleFilter).lean();
   if (!sale) {
     throw new NotFoundException('Venta no encontrada');
   }

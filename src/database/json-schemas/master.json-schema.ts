@@ -202,6 +202,7 @@ export const auditLogsJsonSchema: CollectionDefinition = {
         action: { bsonType: 'string' },
         actorType: { enum: ['USER', 'API_KEY'] },
         actorIdentifier: { bsonType: 'string' },
+        requestId: { bsonType: ['string', 'null'] },
         targetCollection: { bsonType: ['string', 'null'] },
         targetId: { bsonType: ['string', 'null'] },
         metadata: { bsonType: ['object', 'null'] },

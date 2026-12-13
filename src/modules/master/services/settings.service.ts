@@ -1,4 +1,10 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  OnModuleInit,
+} from '@nestjs/common';
 import { InjectConnection } from '@nestjs/mongoose';
 import { Connection, Types } from 'mongoose';
 import { AuthenticatedUser } from '../../../common/enums/role.enum';
@@ -153,10 +159,16 @@ export class SettingsService implements OnModuleInit {
     key: K,
     companyId?: string | null,
   ): Promise<NonNullable<GlobalSystemSettings[K]> | null> {
-    if (companyId && Types.ObjectId.isValid(companyId) && this.connection?.db) {
+    if (companyId !== undefined && companyId !== null) {
+      if (!Types.ObjectId.isValid(companyId)) {
+        throw new BadRequestException('El ID de empresa no es válido.');
+      }
       const company = await this.db
         .collection(COLLECTION_NAMES.COMPANIES)
         .findOne({ _id: new Types.ObjectId(companyId) });
+      if (!company) {
+        throw new NotFoundException('La empresa seleccionada no existe.');
+      }
       if (company?.[key]) {
         return decryptIntegrationSecrets(
           key,

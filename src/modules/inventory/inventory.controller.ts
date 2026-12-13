@@ -41,7 +41,7 @@ export class InventoryController {
   ) {
     return this.inventoryService.adjustStock(
       dto,
-      user.sub,
+      user,
       resolveScopedCompanyId(user),
     );
   }

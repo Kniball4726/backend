@@ -696,6 +696,51 @@ describe('POS + CRM (DB-First & Mobile-First Architecture)', () => {
       expect(limitMock).toHaveBeenCalledWith(50);
     });
 
+    it('debe limitar la búsqueda del snapshot del cajero al tenant de la venta', async () => {
+      const companyId = new Types.ObjectId();
+      const cashierId = new Types.ObjectId();
+      const userFind = jest.fn().mockReturnValue({
+        toArray: jest.fn().mockResolvedValue([
+          { _id: cashierId, fullName: 'Cajero A', email: 'a@empresa.com' },
+        ]),
+      });
+      const mockConn = {
+        db: {
+          collection: jest.fn().mockReturnValue({ find: userFind }),
+        },
+      };
+      const sale = { cashierId, companyId, receiptNumber: 'A-001' };
+      const mockSaleModel = {
+        find: jest.fn().mockReturnValue({
+          sort: jest.fn().mockReturnValue({
+            limit: jest.fn().mockReturnValue({
+              lean: jest.fn().mockResolvedValue([sale]),
+            }),
+          }),
+        }),
+      };
+      const queryService = new SalesQueryService(
+        mockConn as never,
+        mockSaleModel as never,
+      );
+
+      await queryService.findAllSales(50, {
+        sub: new Types.ObjectId().toString(),
+        email: 'admin@empresa.com',
+        fullName: 'Admin',
+        role: UserRole.ADMIN,
+        companyId: companyId.toString(),
+      });
+
+      expect(userFind).toHaveBeenCalledWith(
+        expect.objectContaining({
+          _id: { $in: [cashierId] },
+          companyId,
+        }),
+        expect.any(Object),
+      );
+    });
+
     it('debe filtrar previewSale y consumeCustomerDiscountInTransaction por companyId', async () => {
       const companyId = new Types.ObjectId().toString();
       const productId = new Types.ObjectId();

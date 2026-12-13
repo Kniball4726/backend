@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   Optional,
@@ -13,7 +14,10 @@ import {
   BranchName,
   UserRole,
 } from '../../common/enums/role.enum';
-import { assertSameTenant } from '../../common/helpers/tenant.helper';
+import {
+  assertActorTenantScope,
+  assertSameTenant,
+} from '../../common/helpers/tenant.helper';
 import { AuditService } from '../master/services/audit.service';
 import {
   assertCanCreateRole,
@@ -42,11 +46,34 @@ export class UsersService {
     @Optional() private readonly auditService?: AuditService,
   ) {}
 
+  private buildUserScopeFilter(
+    requester: AuthenticatedUser | undefined,
+  ): Record<string, unknown> {
+    if (!requester) {
+      throw new ForbiddenException(
+        'La operación requiere un actor autenticado.',
+      );
+    }
+    if (requester.role === UserRole.MASTER && !requester.isApiKey) {
+      return {};
+    }
+    const companyId = assertActorTenantScope(requester);
+    if (!companyId) {
+      throw new ForbiddenException(
+        'La cuenta no tiene una empresa asignada.',
+      );
+    }
+    return { companyId: new Types.ObjectId(companyId) };
+  }
+
   async create(dto: CreateUserDto, requester?: AuthenticatedUser | UserRole) {
     const { role: requesterRole, user: requesterUser, isMaster } =
       normalizeUserRequester(requester);
 
     assertCanCreateRole(dto.role, requesterRole);
+    if (requesterRole !== UserRole.MASTER) {
+      assertActorTenantScope(requesterUser);
+    }
 
     const email = dto.email.toLowerCase();
     const existing = await this.userModel.findOne({ email }).lean();
@@ -62,6 +89,11 @@ export class UsersService {
       requestedCompanyId: dto.companyId,
       db: this.connection?.db,
     });
+    if (!companyId) {
+      throw new BadRequestException(
+        'Debe asignar una empresa activa al usuario.',
+      );
+    }
 
     const passwordHash = await bcrypt.hash(dto.password, 10);
     const created = await this.userModel.create({
@@ -90,8 +122,13 @@ export class UsersService {
 
     const { role: requesterRole, user: requesterUser, isMaster } =
       normalizeUserRequester(requester);
+    const scopeFilter = this.buildUserScopeFilter(requesterUser);
 
-    const existing = await this.userModel.findById(userId).lean();
+    const targetFilter = {
+      _id: new Types.ObjectId(userId),
+      ...scopeFilter,
+    };
+    const existing = await this.userModel.findOne(targetFilter).lean();
     if (!existing) {
       throw new NotFoundException('Usuario no encontrado');
     }
@@ -104,7 +141,7 @@ export class UsersService {
     );
 
     const updated = await this.userModel
-      .findByIdAndUpdate(userId, { $set: { branch } }, { new: true })
+      .findOneAndUpdate(targetFilter, { $set: { branch } }, { new: true })
       .select('-passwordHash -refreshTokenHash')
       .lean();
     if (!updated) {
@@ -125,6 +162,7 @@ export class UsersService {
 
     const { role: requesterRole, user: requesterUser, isMaster } =
       normalizeUserRequester(requester);
+    const scopeFilter = this.buildUserScopeFilter(requesterUser);
 
     if (requesterUser?.sub === userId && !isActive) {
       throw new BadRequestException(
@@ -132,7 +170,11 @@ export class UsersService {
       );
     }
 
-    const existing = await this.userModel.findById(userId).lean();
+    const targetFilter = {
+      _id: new Types.ObjectId(userId),
+      ...scopeFilter,
+    };
+    const existing = await this.userModel.findOne(targetFilter).lean();
     if (!existing) {
       throw new NotFoundException('Usuario no encontrado');
     }
@@ -150,7 +192,7 @@ export class UsersService {
     }
 
     const updated = await this.userModel
-      .findByIdAndUpdate(userId, { $set: updateSet }, { new: true })
+      .findOneAndUpdate(targetFilter, { $set: updateSet }, { new: true })
       .select('-passwordHash -refreshTokenHash')
       .lean();
     if (!updated) {
@@ -182,8 +224,13 @@ export class UsersService {
 
     const { role: requesterRole, user: requesterUser } =
       normalizeUserRequester(requester);
+    const scopeFilter = this.buildUserScopeFilter(requesterUser);
 
-    const existing = await this.userModel.findById(userId).lean();
+    const targetFilter = {
+      _id: new Types.ObjectId(userId),
+      ...scopeFilter,
+    };
+    const existing = await this.userModel.findOne(targetFilter).lean();
     if (!existing) {
       throw new NotFoundException('Usuario no encontrado');
     }
@@ -197,7 +244,7 @@ export class UsersService {
 
     const passwordHash = await bcrypt.hash(newPassword, 10);
     await this.userModel
-      .findByIdAndUpdate(userId, {
+      .findOneAndUpdate(targetFilter, {
         $set: { passwordHash, refreshTokenHash: null },
       })
       .exec();
@@ -226,6 +273,7 @@ export class UsersService {
 
     const { role: requesterRole, user: requesterUser } =
       normalizeUserRequester(requester);
+    const scopeFilter = this.buildUserScopeFilter(requesterUser);
 
     if (requesterUser?.sub === userId) {
       throw new BadRequestException(
@@ -233,7 +281,11 @@ export class UsersService {
       );
     }
 
-    const existing = await this.userModel.findById(userId).lean();
+    const targetFilter = {
+      _id: new Types.ObjectId(userId),
+      ...scopeFilter,
+    };
+    const existing = await this.userModel.findOne(targetFilter).lean();
     if (!existing) {
       throw new NotFoundException('Usuario no encontrado');
     }
@@ -251,7 +303,7 @@ export class UsersService {
       'No tienes permiso para eliminar operadores de otra empresa.',
     );
 
-    await this.userModel.findByIdAndDelete(userId).exec();
+    await this.userModel.findOneAndDelete(targetFilter).exec();
 
     if (requesterUser) {
       await this.auditService?.recordAuditLog({

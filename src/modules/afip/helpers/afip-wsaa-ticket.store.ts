@@ -58,13 +58,21 @@ export async function persistWsaaTicket(params: {
   try {
     let updatedCompany = false;
     let isNonDefaultCompany = false;
-    if (companyId && Types.ObjectId.isValid(companyId)) {
+    let isDefaultCompany = false;
+    if (companyId !== undefined && companyId !== null) {
+      if (!Types.ObjectId.isValid(companyId)) {
+        throw new Error('El ID de empresa para el ticket WSAA no es válido.');
+      }
       const companyObjectId = new Types.ObjectId(companyId);
       const companyDoc = await db
         .collection(COLLECTION_NAMES.COMPANIES)
         .findOne({ _id: companyObjectId });
+      if (!companyDoc) {
+        throw new Error('La empresa del ticket WSAA ya no existe.');
+      }
       if (companyDoc) {
         isNonDefaultCompany = !companyDoc.isDefault;
+        isDefaultCompany = Boolean(companyDoc.isDefault);
       }
       if (companyDoc?.afip) {
         await db
@@ -79,7 +87,11 @@ export async function persistWsaaTicket(params: {
       }
     }
 
-    if (!updatedCompany && !isNonDefaultCompany) {
+    if (
+      !updatedCompany &&
+      !isNonDefaultCompany &&
+      (companyId === undefined || companyId === null || isDefaultCompany)
+    ) {
       await db
         .collection(COLLECTION_NAMES.SYSTEM_SETTINGS)
         .updateOne({ key: 'GLOBAL_CONFIG' }, { $set: updateFields });

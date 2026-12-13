@@ -1,6 +1,9 @@
 import {
+  BadRequestException,
   ExecutionContext,
+  ForbiddenException,
   Injectable,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { InjectConnection } from '@nestjs/mongoose';
@@ -26,6 +29,7 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
     const request = context.switchToHttp().getRequest<{
       headers: Record<string, string | string[] | undefined>;
       user?: AuthenticatedUser;
+      id?: string;
     }>();
 
     const rawApiKeyHeader = request.headers['x-api-key'];
@@ -74,11 +78,15 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
         isApiKey: true,
         apiKeyPrefix: apiKeyDoc.keyPrefix as string,
         scopes: (apiKeyDoc.scopes as ApiKeyScope[]) || [],
+        requestId: request.id,
       };
 
-      if (request.user.companyId) {
-        await assertCompanyIsActive(db, request.user.companyId);
+      if (!request.user.companyId || !Types.ObjectId.isValid(request.user.companyId)) {
+        throw new ForbiddenException(
+          'La API Key no tiene una empresa válida asignada.',
+        );
       }
+      await assertCompanyIsActive(db, request.user.companyId);
 
       return true;
     }
@@ -91,24 +99,43 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
         const headerCompanyId = Array.isArray(rawHeaderCompany)
           ? rawHeaderCompany[0]
           : rawHeaderCompany;
-        if (headerCompanyId && Types.ObjectId.isValid(headerCompanyId.trim())) {
+        if (headerCompanyId?.trim()) {
           const targetCompanyId = headerCompanyId.trim();
-          const company = await this.connection.db
-            ?.collection(COLLECTION_NAMES.COMPANIES)
+          if (!Types.ObjectId.isValid(targetCompanyId)) {
+            throw new BadRequestException(
+              'X-Company-Id debe contener un identificador de empresa válido.',
+            );
+          }
+          const db = this.connection.db;
+          if (!db) {
+            throw new ServiceUnavailableException(
+              'No se pudo validar la empresa seleccionada.',
+            );
+          }
+          const company = await db
+            .collection(COLLECTION_NAMES.COMPANIES)
             .findOne({ _id: new Types.ObjectId(targetCompanyId) });
           if (!company) {
-            throw new UnauthorizedException(
+            throw new ForbiddenException(
               'La empresa seleccionada no existe o no está disponible.',
             );
           }
-          await assertCompanyIsActive(this.connection?.db, targetCompanyId);
+          await assertCompanyIsActive(db, targetCompanyId);
           request.user = {
             ...request.user,
             companyId: targetCompanyId,
             companyName: typeof company.name === 'string' ? company.name : null,
           };
         }
+        request.user = { ...request.user, requestId: request.id };
       } else {
+        request.user = { ...request.user, requestId: request.id };
+        if (!request.user.companyId || !Types.ObjectId.isValid(request.user.companyId)) {
+          throw new ForbiddenException({
+            code: 'TENANT_CONTEXT_REQUIRED',
+            message: 'La cuenta no tiene una empresa válida asignada.',
+          });
+        }
         const killSwitchSec = SettingsService.getLastKillSwitchTimestampSec();
         if (
           killSwitchSec > 0 &&
@@ -119,12 +146,7 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
             'Sesión revocada inmediatamente por Kill-Switch de seguridad MASTER.',
           );
         }
-        if (request.user.companyId) {
-          await assertCompanyIsActive(
-            this.connection?.db,
-            request.user.companyId,
-          );
-        }
+        await assertCompanyIsActive(this.connection?.db, request.user.companyId);
       }
     }
 

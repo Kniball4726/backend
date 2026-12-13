@@ -128,10 +128,12 @@ export class TreasuryRegistersService {
     dto?: CloseRegisterDto,
   ) {
     const regObjId = parseObjectIdOrThrow(registerId, 'ID de caja inválido');
+    const registerFilter: Record<string, unknown> = { _id: regObjId };
+    applyTenantFilter(registerFilter, resolveScopedCompanyId(user));
     const registersCol = getConnectedDb(this.connection).collection(
       COLLECTION_NAMES.CASH_REGISTERS,
     );
-    const existing = await registersCol.findOne({ _id: regObjId });
+    const existing = await registersCol.findOne(registerFilter);
     if (!existing) throw new NotFoundException('Caja no encontrada');
 
     assertSameTenant(
@@ -157,7 +159,7 @@ export class TreasuryRegistersService {
 
     const now = new Date();
     const updated = await registersCol.findOneAndUpdate(
-      { _id: regObjId },
+      registerFilter,
       {
         $set: {
           status: 'CERRADA',

@@ -1,4 +1,7 @@
-import { ForbiddenException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { Types } from 'mongoose';
 import { AuthenticatedUser, UserRole } from '../enums/role.enum';
 import { COLLECTION_NAMES } from '../../database/json-schemas/constants';
@@ -25,7 +28,15 @@ export async function assertCompanyIsActive(
   db: { collection: (name: string) => any } | undefined,
   companyId?: string | null,
 ): Promise<void> {
-  if (!db || !companyId || !Types.ObjectId.isValid(companyId)) return;
+  if (!db) {
+    throw new ServiceUnavailableException('No se pudo validar la empresa.');
+  }
+  if (!companyId || !Types.ObjectId.isValid(companyId)) {
+    throw new ForbiddenException({
+      code: 'TENANT_CONTEXT_INVALID',
+      message: 'La sesión no tiene una empresa válida asignada.',
+    });
+  }
 
   const now = Date.now();
   const cached = companyStatusCache.get(companyId);
@@ -40,29 +51,34 @@ export async function assertCompanyIsActive(
     return;
   }
 
-  try {
-    const col = db.collection(COLLECTION_NAMES.COMPANIES);
-    if (!col || typeof col.findOne !== 'function') return;
-    const company = await col.findOne(
-      { _id: new Types.ObjectId(companyId) },
-      { projection: { status: 1 } },
+  const col = db.collection(COLLECTION_NAMES.COMPANIES);
+  if (!col || typeof col.findOne !== 'function') {
+    throw new ServiceUnavailableException(
+      'No se pudo validar el estado de la empresa.',
     );
-    if (!company || typeof company.status !== 'string') return;
-
-    companyStatusCache.set(companyId, {
-      status: company.status,
-      expiresAt: now + COMPANY_STATUS_CACHE_TTL_MS,
+  }
+  const company = await col.findOne(
+    { _id: new Types.ObjectId(companyId) },
+    { projection: { status: 1 } },
+  );
+  if (!company || typeof company.status !== 'string') {
+    throw new ForbiddenException({
+      code: 'COMPANY_UNAVAILABLE',
+      message: 'La empresa no existe o no está disponible.',
     });
+  }
 
-    if (company.status !== 'ACTIVE') {
-      throw new ForbiddenException({
-        code: 'COMPANY_SUSPENDED',
-        message:
-          'La empresa se encuentra suspendida o inactiva. Contacta al administrador del sistema.',
-      });
-    }
-  } catch (err) {
-    if (err instanceof ForbiddenException) throw err;
+  companyStatusCache.set(companyId, {
+    status: company.status,
+    expiresAt: now + COMPANY_STATUS_CACHE_TTL_MS,
+  });
+
+  if (company.status !== 'ACTIVE') {
+    throw new ForbiddenException({
+      code: 'COMPANY_SUSPENDED',
+      message:
+        'La empresa se encuentra suspendida o inactiva. Contacta al administrador del sistema.',
+    });
   }
 }
 
@@ -83,63 +99,107 @@ export function resolveScopedCompanyId(
   user?: AuthenticatedUser | null,
   explicitCompanyId?: string | null,
 ): string | null {
-  if (explicitCompanyId && Types.ObjectId.isValid(explicitCompanyId)) {
-    if (
-      user &&
-      user.role !== UserRole.MASTER &&
-      user.companyId &&
-      user.companyId !== explicitCompanyId
-    ) {
-      throw new ForbiddenException(
-        'No tienes permisos para acceder a datos de otra empresa.',
-      );
-    }
-    return explicitCompanyId;
+  if (!user) {
+    throw new ForbiddenException(
+      'La operación requiere un usuario autenticado.',
+    );
   }
 
-  if (!user) return null;
+  const requestedCompanyId = explicitCompanyId?.trim() || null;
+  if (requestedCompanyId && !Types.ObjectId.isValid(requestedCompanyId)) {
+    throw new ForbiddenException('La empresa seleccionada no es válida.');
+  }
+  const normalizedRequested = requestedCompanyId
+    ? new Types.ObjectId(requestedCompanyId).toString()
+    : null;
+
   if (user.role === UserRole.MASTER && !user.isApiKey) {
-    return user.companyId && Types.ObjectId.isValid(user.companyId)
-      ? user.companyId
+    if (normalizedRequested) return normalizedRequested;
+    if (user.companyId && !Types.ObjectId.isValid(user.companyId)) {
+      throw new ForbiddenException('La empresa de la sesión no es válida.');
+    }
+    return user.companyId
+      ? new Types.ObjectId(user.companyId).toString()
       : null;
   }
 
-  return user.companyId && Types.ObjectId.isValid(user.companyId)
-    ? user.companyId
-    : null;
+  if (!user.companyId || !Types.ObjectId.isValid(user.companyId)) {
+    throw new ForbiddenException({
+      code: 'TENANT_CONTEXT_REQUIRED',
+      message: 'La cuenta no tiene una empresa válida asignada.',
+    });
+  }
+  const actorCompanyId = new Types.ObjectId(user.companyId).toString();
+  if (normalizedRequested && actorCompanyId !== normalizedRequested) {
+    throw new ForbiddenException(
+      'No tienes permisos para acceder a datos de otra empresa.',
+    );
+  }
+  return actorCompanyId;
 }
 
 export function getEffectiveTenantCompanyId(
   fallbackActor?: AuthenticatedUser | null,
 ): string | null {
   const context = getTenantContext();
-  const companyId = context?.companyId ?? fallbackActor?.companyId ?? null;
-  return companyId && Types.ObjectId.isValid(companyId) ? companyId : null;
+  const actor = context?.actor ?? fallbackActor;
+  const companyId = context
+    ? context.companyId
+    : fallbackActor?.companyId ?? null;
+
+  if (actor?.role === UserRole.MASTER && !actor.isApiKey) {
+    if (companyId && !Types.ObjectId.isValid(companyId)) {
+      throw new ForbiddenException('La empresa del contexto no es válida.');
+    }
+    return companyId ? new Types.ObjectId(companyId).toString() : null;
+  }
+  if (!actor || !companyId || !Types.ObjectId.isValid(companyId)) {
+    throw new ForbiddenException({
+      code: 'TENANT_CONTEXT_REQUIRED',
+      message: 'La operación requiere una empresa válida.',
+    });
+  }
+  return companyId;
 }
 
 export function assertActorTenantScope(
   actor: AuthenticatedUser | null | undefined,
   companyId?: string | null,
 ): string | null {
-  if (!actor) return null;
+  if (!actor) {
+    throw new ForbiddenException(
+      'La operación requiere un actor autenticado.',
+    );
+  }
+  if (companyId && !Types.ObjectId.isValid(companyId)) {
+    throw new ForbiddenException('La empresa seleccionada no es válida.');
+  }
+  const requestedCompanyId = companyId
+    ? new Types.ObjectId(companyId).toString()
+    : null;
   const effectiveCompanyId =
-    companyId && Types.ObjectId.isValid(companyId)
-      ? companyId
+    requestedCompanyId
+      ? requestedCompanyId
       : getEffectiveTenantCompanyId(actor);
 
-  if (actor.role !== UserRole.MASTER || actor.isApiKey) {
-    if (
-      actor.companyId &&
-      effectiveCompanyId &&
-      actor.companyId !== effectiveCompanyId
-    ) {
-      throw new ForbiddenException(
-        'No tienes permisos para acceder a datos de otra empresa.',
-      );
-    }
+  if (actor.role === UserRole.MASTER && !actor.isApiKey) {
+    return effectiveCompanyId;
   }
 
-  return effectiveCompanyId;
+  if (!actor.companyId || !Types.ObjectId.isValid(actor.companyId)) {
+    throw new ForbiddenException({
+      code: 'TENANT_CONTEXT_REQUIRED',
+      message: 'La cuenta no tiene una empresa válida asignada.',
+    });
+  }
+  const actorCompanyId = new Types.ObjectId(actor.companyId).toString();
+  if (effectiveCompanyId !== actorCompanyId) {
+    throw new ForbiddenException(
+      'No tienes permisos para acceder a datos de otra empresa.',
+    );
+  }
+
+  return actorCompanyId;
 }
 
 export function applyTenantFilter(
@@ -193,18 +253,30 @@ export function assertSameTenant(
   actor?: AuthenticatedUser | null,
   message = 'No tienes permiso para acceder a recursos de otra empresa.',
 ): void {
-  if (!actor) return;
+  if (!actor) {
+    throw new ForbiddenException(
+      'La operación requiere un actor autenticado.',
+    );
+  }
   if (actor.role === UserRole.MASTER && !actor.isApiKey) return;
-  if (!actor.companyId || !resourceCompanyId) return;
-
+  if (!actor.companyId || !Types.ObjectId.isValid(actor.companyId)) {
+    throw new ForbiddenException({
+      code: 'TENANT_CONTEXT_REQUIRED',
+      message: 'La cuenta no tiene una empresa válida asignada.',
+    });
+  }
   const resId =
-    typeof resourceCompanyId === 'object' &&
-    resourceCompanyId !== null &&
-    'toString' in resourceCompanyId
-      ? String(resourceCompanyId.toString())
-      : String(resourceCompanyId);
+    resourceCompanyId instanceof Types.ObjectId
+      ? resourceCompanyId.toString()
+      : typeof resourceCompanyId === 'string'
+        ? resourceCompanyId
+        : null;
 
-  if (resId !== actor.companyId) {
+  if (
+    !resId ||
+    !Types.ObjectId.isValid(resId) ||
+    resId !== new Types.ObjectId(actor.companyId).toString()
+  ) {
     throw new ForbiddenException(message);
   }
 }

@@ -132,13 +132,15 @@ describe('Suite de Pruebas de Seguridad del Backend (OWASP API Security)', () =>
   describe('2. Seguridad de Claves API Externas (X-API-Key, SHA-256 y Scopes)', () => {
     it('debe almacenar únicamente el hash SHA-256 de la API Key en MongoDB y nunca la clave en texto plano', async () => {
       let insertedDoc: Record<string, unknown> | null = null;
+      const mockCollection = {
+        findOne: jest.fn().mockResolvedValue({ status: 'ACTIVE' }),
+        insertOne: jest.fn().mockImplementation(async (doc) => {
+          insertedDoc = doc;
+        }),
+      };
       const mockConnection = {
         db: {
-          collection: jest.fn().mockReturnValue({
-            insertOne: jest.fn().mockImplementation(async (doc) => {
-              insertedDoc = doc;
-            }),
-          }),
+          collection: jest.fn().mockReturnValue(mockCollection),
         },
       };
       const mockAuditService = {
@@ -150,6 +152,7 @@ describe('Suite de Pruebas de Seguridad del Backend (OWASP API Security)', () =>
         mockAuditService as never,
       );
 
+      const companyId = new Types.ObjectId();
       const response = await apiKeysService.createApiKey(
         {
           name: 'App Externa Ecommerce',
@@ -161,11 +164,13 @@ describe('Suite de Pruebas de Seguridad del Backend (OWASP API Security)', () =>
           email: 'glrd4726ml@gmail.com',
           fullName: 'Master',
           role: UserRole.MASTER,
+          companyId: companyId.toString(),
         },
       );
 
       expect(response.apiKey).toMatch(/^jmk_live_[a-f0-9]{48}$/);
       expect(insertedDoc).not.toBeNull();
+      expect(insertedDoc).toHaveProperty('companyId', companyId);
       // En base de datos NO existe la propiedad apiKey en texto plano
       expect(insertedDoc).not.toHaveProperty('apiKey');
       // El keyHash guardado coincide exactamente con el SHA-256 de la clave entregada
@@ -377,12 +382,14 @@ describe('Suite de Pruebas de Seguridad del Backend (OWASP API Security)', () =>
     it('debe limpiar el contador de intentos fallidos al iniciar sesión exitosamente', async () => {
       AuthService.resetRateLimitForTesting();
       const passwordHash = await bcrypt.hash('CorrectPass123!', 4);
+      const companyId = new Types.ObjectId();
       const mockUser = {
         _id: new Types.ObjectId(),
         email: 'valido@justimobile.com',
         fullName: 'Usuario Valido',
         role: UserRole.CASHIER,
         branch: 'LOCALES',
+        companyId,
         isActive: true,
         passwordHash,
       };
@@ -404,6 +411,15 @@ describe('Suite de Pruebas de Seguridad del Backend (OWASP API Security)', () =>
         mockUsersService as never,
         mockJwtService as never,
         mockConfigService as never,
+        {
+          db: {
+            collection: jest.fn(() => ({
+              findOne: jest.fn().mockResolvedValue({
+                status: 'ACTIVE',
+              }),
+            })),
+          },
+        } as never,
       );
 
       const clientIp = '192.168.1.55';
@@ -570,12 +586,14 @@ describe('Suite de Pruebas de Seguridad del Backend (OWASP API Security)', () =>
     it('debe aislar ventas y cierres de caja entre dos vendedores con el mismo rol CASHIER (Anti-BOLA / Multi-Vendedor)', async () => {
       const sellerAId = new Types.ObjectId();
       const sellerBId = new Types.ObjectId();
+      const companyId = new Types.ObjectId();
 
       const sellerAUser: AuthenticatedUser = {
         sub: sellerAId.toString(),
         email: 'vendedor1@justimobile.com',
         fullName: 'Vendedor 1',
         role: UserRole.CASHIER,
+        companyId: companyId.toString(),
       };
 
       // 1. En Ventas: Vendedor 1 no puede consultar un ticket de Vendedor 2
@@ -591,6 +609,7 @@ describe('Suite de Pruebas de Seguridad del Backend (OWASP API Security)', () =>
           lean: async () => ({
             receiptNumber: 'POS-20261109-SELLB',
             cashierId: sellerBId, // Pertenece a Vendedor 2
+            companyId,
           }),
         }),
       };
@@ -623,6 +642,7 @@ describe('Suite de Pruebas de Seguridad del Backend (OWASP API Security)', () =>
             findOne: jest.fn().mockResolvedValue({
               _id: registerBId,
               userId: sellerBId,
+              companyId,
               userFullName: 'Vendedor 2',
               branch: 'PASTEUR',
               boxType: 'Ventas Sucursal',
@@ -669,6 +689,15 @@ describe('Suite de Pruebas de Seguridad del Backend (OWASP API Security)', () =>
         mockUsersService as never,
         mockJwtService as never,
         mockConfigService as never,
+        {
+          db: {
+            collection: jest.fn(() => ({
+              findOne: jest.fn().mockResolvedValue({
+                status: 'ACTIVE',
+              }),
+            })),
+          },
+        } as never,
       );
       await authService.login({
         email: 'cajero@empresa2.com',

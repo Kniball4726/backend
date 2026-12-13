@@ -8,6 +8,16 @@ import { Types } from 'mongoose';
 import { BranchName, UserRole } from '../../common/enums/role.enum';
 import { UsersService } from './users.service';
 
+const testCompanyId = new Types.ObjectId();
+const adminRequester = {
+  sub: new Types.ObjectId().toString(),
+  email: 'admin@empresa.com',
+  fullName: 'Admin',
+  role: UserRole.ADMIN,
+  branch: BranchName.LOCALES,
+  companyId: testCompanyId.toString(),
+};
+
 describe('Users Module (UsersService)', () => {
   let usersService: UsersService;
   let mockUserModel: any;
@@ -18,10 +28,23 @@ describe('Users Module (UsersService)', () => {
       findById: jest.fn(),
       findByIdAndUpdate: jest.fn(),
       findByIdAndDelete: jest.fn(),
+      findOneAndUpdate: jest.fn(),
+      findOneAndDelete: jest.fn(),
       find: jest.fn(),
       create: jest.fn(),
     };
-    usersService = new UsersService(mockUserModel);
+    const mockConnection = {
+      db: {
+        collection: jest.fn(() => ({
+          findOne: jest.fn(({ _id }) => ({
+            _id,
+            name: 'Empresa de prueba',
+            status: 'ACTIVE',
+          })),
+        })),
+      },
+    };
+    usersService = new UsersService(mockUserModel, mockConnection as never);
   });
 
   describe('Creación de Usuarios', () => {
@@ -35,7 +58,7 @@ describe('Users Module (UsersService)', () => {
             password: 'Password123!',
             branch: BranchName.LOCALES,
           },
-          UserRole.ADMIN,
+          adminRequester,
         ),
       ).rejects.toThrow(ForbiddenException);
     });
@@ -54,7 +77,7 @@ describe('Users Module (UsersService)', () => {
             password: 'Password123!',
             branch: BranchName.LOCALES,
           },
-          UserRole.ADMIN,
+          adminRequester,
         ),
       ).rejects.toThrow(ConflictException);
     });
@@ -84,7 +107,7 @@ describe('Users Module (UsersService)', () => {
           password: 'Password123!',
           branch: BranchName.LOCALES,
         },
-        UserRole.MASTER,
+        { ...adminRequester, role: UserRole.MASTER },
       );
 
       expect(result.email).toBe('daniel@justimobile.com');
@@ -154,15 +177,16 @@ describe('Users Module (UsersService)', () => {
 
     it('debe permitir a un ADMIN cambiar la sucursal de un CASHIER', async () => {
       const validId = new Types.ObjectId().toString();
-      mockUserModel.findById.mockReturnValue({
+      mockUserModel.findOne.mockReturnValue({
         lean: jest.fn().mockResolvedValue({
           _id: validId,
           role: UserRole.CASHIER,
           branch: BranchName.LOCALES,
+          companyId: testCompanyId,
         }),
       });
 
-      mockUserModel.findByIdAndUpdate.mockReturnValue({
+      mockUserModel.findOneAndUpdate.mockReturnValue({
         select: jest.fn().mockReturnValue({
           lean: jest.fn().mockResolvedValue({
             _id: validId,
@@ -170,11 +194,12 @@ describe('Users Module (UsersService)', () => {
             email: 'daniel@justi.com',
             role: UserRole.CASHIER,
             branch: BranchName.CARRERAS,
+            companyId: testCompanyId,
           }),
         }),
       });
 
-      const updated = await usersService.assignBranch(validId, BranchName.CARRERAS, UserRole.ADMIN);
+      const updated = await usersService.assignBranch(validId, BranchName.CARRERAS, adminRequester);
       expect(updated.branch).toBe(BranchName.CARRERAS);
     });
   });
@@ -196,7 +221,7 @@ describe('Users Module (UsersService)', () => {
         }),
       });
 
-      const listForAdmin = await usersService.findAll(UserRole.ADMIN);
+      const listForAdmin = await usersService.findAll(adminRequester);
       expect(listForAdmin).toHaveLength(2);
       expect(listForAdmin.map((u) => u.role)).toEqual([UserRole.CASHIER, UserRole.CRM]);
     });
@@ -222,7 +247,7 @@ describe('Users Module (UsersService)', () => {
         }),
       });
 
-      const listForAdmin = await usersService.findAll(UserRole.ADMIN);
+      const listForAdmin = await usersService.findAll(adminRequester);
       expect(listForAdmin).toHaveLength(1);
       expect(listForAdmin[0].companyId).toBeNull();
       expect(listForAdmin[0].companyName).toBeNull();
@@ -262,7 +287,7 @@ describe('Users Module (UsersService)', () => {
       const companyA = new Types.ObjectId().toString();
       const companyB = new Types.ObjectId().toString();
 
-      mockUserModel.findById.mockReturnValue({
+      mockUserModel.findOne.mockReturnValue({
         lean: jest.fn().mockResolvedValue({
           _id: new Types.ObjectId(targetUserId),
           role: UserRole.CASHIER,
@@ -280,6 +305,10 @@ describe('Users Module (UsersService)', () => {
           companyId: companyA,
         }),
       ).rejects.toThrow(ForbiddenException);
+      expect(mockUserModel.findOne).toHaveBeenCalledWith({
+        _id: new Types.ObjectId(targetUserId),
+        companyId: new Types.ObjectId(companyA),
+      });
     });
 
     it('debe impedir desactivar el propio usuario y revocar refreshTokenHash al dar de baja', async () => {
@@ -300,14 +329,14 @@ describe('Users Module (UsersService)', () => {
         usersService.updateStatus(adminId, false, adminRequester),
       ).rejects.toThrow(BadRequestException);
 
-      mockUserModel.findById.mockReturnValue({
+      mockUserModel.findOne.mockReturnValue({
         lean: jest.fn().mockResolvedValue({
           _id: new Types.ObjectId(targetId),
           role: UserRole.CASHIER,
           companyId: new Types.ObjectId(companyId),
         }),
       });
-      mockUserModel.findByIdAndUpdate.mockReturnValue({
+      mockUserModel.findOneAndUpdate.mockReturnValue({
         select: jest.fn().mockReturnValue({
           lean: jest.fn().mockResolvedValue({
             _id: new Types.ObjectId(targetId),
@@ -327,8 +356,8 @@ describe('Users Module (UsersService)', () => {
         adminRequester,
       );
       expect(updated.isActive).toBe(false);
-      expect(mockUserModel.findByIdAndUpdate).toHaveBeenCalledWith(
-        targetId,
+      expect(mockUserModel.findOneAndUpdate).toHaveBeenCalledWith(
+        { _id: new Types.ObjectId(targetId), companyId: new Types.ObjectId(companyId) },
         { $set: { isActive: false, refreshTokenHash: null } },
         { new: true },
       );
@@ -338,14 +367,14 @@ describe('Users Module (UsersService)', () => {
       const targetId = new Types.ObjectId().toString();
       const companyId = new Types.ObjectId().toString();
 
-      mockUserModel.findById.mockReturnValue({
+      mockUserModel.findOne.mockReturnValue({
         lean: jest.fn().mockResolvedValue({
           _id: new Types.ObjectId(targetId),
           role: UserRole.CASHIER,
           companyId: new Types.ObjectId(companyId),
         }),
       });
-      mockUserModel.findByIdAndUpdate.mockReturnValue({
+      mockUserModel.findOneAndUpdate.mockReturnValue({
         exec: jest.fn().mockResolvedValue(undefined),
       });
 
@@ -363,8 +392,8 @@ describe('Users Module (UsersService)', () => {
       );
 
       expect(result.updated).toBe(true);
-      expect(mockUserModel.findByIdAndUpdate).toHaveBeenCalledWith(
-        targetId,
+      expect(mockUserModel.findOneAndUpdate).toHaveBeenCalledWith(
+        { _id: new Types.ObjectId(targetId), companyId: new Types.ObjectId(companyId) },
         {
           $set: {
             passwordHash: expect.any(String),
@@ -379,7 +408,7 @@ describe('Users Module (UsersService)', () => {
         const targetId = new Types.ObjectId().toString();
         const masterSub = new Types.ObjectId().toString();
 
-        mockUserModel.findById.mockReturnValue({
+        mockUserModel.findOne.mockReturnValue({
           lean: jest.fn().mockResolvedValue({
             _id: new Types.ObjectId(targetId),
             email: 'cajero.eliminar@justimobile.com',
@@ -388,7 +417,7 @@ describe('Users Module (UsersService)', () => {
             companyId: new Types.ObjectId(),
           }),
         });
-        mockUserModel.findByIdAndDelete.mockReturnValue({
+        mockUserModel.findOneAndDelete.mockReturnValue({
           exec: jest.fn().mockResolvedValue(undefined),
         });
 
@@ -403,7 +432,9 @@ describe('Users Module (UsersService)', () => {
 
         expect(result.deleted).toBe(true);
         expect(result.id).toBe(targetId);
-        expect(mockUserModel.findByIdAndDelete).toHaveBeenCalledWith(targetId);
+        expect(mockUserModel.findOneAndDelete).toHaveBeenCalledWith({
+          _id: new Types.ObjectId(targetId),
+        });
       });
 
       it('debe impedir que un usuario se elimine a sí mismo', async () => {
@@ -425,7 +456,7 @@ describe('Users Module (UsersService)', () => {
         const targetId = new Types.ObjectId().toString();
         const otherMasterSub = new Types.ObjectId().toString();
 
-        mockUserModel.findById.mockReturnValue({
+        mockUserModel.findOne.mockReturnValue({
           lean: jest.fn().mockResolvedValue({
             _id: new Types.ObjectId(targetId),
             email: 'master2@justimobile.com',
@@ -450,7 +481,7 @@ describe('Users Module (UsersService)', () => {
         const companyA = new Types.ObjectId().toString();
         const companyB = new Types.ObjectId().toString();
 
-        mockUserModel.findById.mockReturnValue({
+        mockUserModel.findOne.mockReturnValue({
           lean: jest.fn().mockResolvedValue({
             _id: new Types.ObjectId(targetId),
             email: 'cajero@otra.com',

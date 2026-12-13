@@ -291,12 +291,14 @@ export class CrmService {
     customerId: string | Types.ObjectId,
     receiptNumber: string,
     session?: ClientSession,
+    companyId?: string | null,
   ): Promise<void> {
     return restoreDiscountInTransaction(
       this.customerModel,
       customerId,
       receiptNumber,
       session,
+      companyId,
     );
   }
 }

@@ -36,8 +36,9 @@ export class SalesQueryService {
     activeRegisterOnly = false,
     options?: { from?: string; to?: string; page?: number },
   ) {
+    const companyId = resolveScopedCompanyId(user);
     const filter: Record<string, unknown> = {};
-    applyTenantFilter(filter, resolveScopedCompanyId(user));
+    applyTenantFilter(filter, companyId);
     if (user?.role === UserRole.CASHIER && Types.ObjectId.isValid(user.sub)) {
       filter.cashierId = new Types.ObjectId(user.sub);
     } else if (targetCashierId && Types.ObjectId.isValid(targetCashierId)) {
@@ -68,7 +69,7 @@ export class SalesQueryService {
           status: 'ABIERTA',
           boxType: 'Ventas Sucursal',
         };
-        applyTenantFilter(regFilter, resolveScopedCompanyId(user));
+        applyTenantFilter(regFilter, companyId);
         const openReg = await this.connection.db
           .collection(COLLECTION_NAMES.CASH_REGISTERS)
           .findOne(regFilter);
@@ -115,14 +116,17 @@ export class SalesQueryService {
       ),
     ).map((id) => new Types.ObjectId(id as string));
 
+    const cashierFilter: Record<string, unknown> = {
+      _id: { $in: cashierIds },
+    };
+    applyTenantFilter(cashierFilter, companyId);
     const cashiers =
       cashierIds.length > 0
         ? await this.connection.db
             .collection('users')
-            .find(
-              { _id: { $in: cashierIds } },
-              { projection: { fullName: 1, email: 1, branch: 1, role: 1 } },
-            )
+            .find(cashierFilter, {
+              projection: { fullName: 1, email: 1, branch: 1, role: 1 },
+            })
             .toArray()
         : [];
 
@@ -151,8 +155,12 @@ export class SalesQueryService {
     receiptNumber: string,
     user?: AuthenticatedUser,
   ) {
+    const filter: Record<string, unknown> = {
+      receiptNumber: receiptNumber.trim().toUpperCase(),
+    };
+    applyTenantFilter(filter, resolveScopedCompanyId(user));
     const sale = await this.saleModel
-      .findOne({ receiptNumber: receiptNumber.trim().toUpperCase() })
+      .findOne(filter)
       .lean();
     if (!sale) {
       throw new NotFoundException(`Ticket "${receiptNumber}" no encontrado`);

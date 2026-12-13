@@ -1,3 +1,4 @@
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Types } from 'mongoose';
 import {
   decryptIntegrationSecrets,
@@ -24,10 +25,16 @@ export async function loadTenantIntegration<K extends TenantIntegrationKey>(para
   let settings: NonNullable<GlobalSystemSettings[K]> | null = null;
   let targetCompany: any = null;
 
-  if (companyId && Types.ObjectId.isValid(companyId)) {
+  if (companyId !== undefined) {
+    if (!Types.ObjectId.isValid(companyId)) {
+      throw new BadRequestException('El ID de empresa no es válido.');
+    }
     targetCompany = await db
       .collection(COLLECTION_NAMES.COMPANIES)
       .findOne({ _id: new Types.ObjectId(companyId) });
+    if (!targetCompany) {
+      throw new NotFoundException('La empresa seleccionada no existe.');
+    }
     if (targetCompany?.[key]) {
       settings = decryptIntegrationSecrets(
         key,
@@ -106,9 +113,21 @@ export async function persistTenantIntegration<
     companyId,
   );
 
-  if (companyId && Types.ObjectId.isValid(companyId)) {
-    await db.collection(COLLECTION_NAMES.COMPANIES).updateOne(
-      { _id: new Types.ObjectId(companyId) },
+  if (companyId !== undefined) {
+    if (!Types.ObjectId.isValid(companyId)) {
+      throw new BadRequestException('El ID de empresa no es válido.');
+    }
+    const companyObjectId = new Types.ObjectId(companyId);
+    const company =
+      targetCompany ??
+      (await db
+        .collection(COLLECTION_NAMES.COMPANIES)
+        .findOne({ _id: companyObjectId }));
+    if (!company) {
+      throw new NotFoundException('La empresa seleccionada no existe.');
+    }
+    const result = await db.collection(COLLECTION_NAMES.COMPANIES).updateOne(
+      { _id: companyObjectId },
       {
         $set: {
           [key]: tenantEncryptedValue,
@@ -117,8 +136,11 @@ export async function persistTenantIntegration<
         },
       },
     );
+    if (result.matchedCount === 0) {
+      throw new NotFoundException('La empresa seleccionada ya no existe.');
+    }
 
-    if (targetCompany?.isDefault) {
+    if (company.isDefault) {
       const globalEncryptedValue = encryptIntegrationSecrets(key, value);
       await db.collection(COLLECTION_NAMES.SYSTEM_SETTINGS).updateOne(
         { key: 'GLOBAL_CONFIG' },

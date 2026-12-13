@@ -6,7 +6,11 @@ import {
   getConnectedDb,
   parseObjectIdOrThrow,
 } from '../../../common/helpers/mongo.helper';
-import { assertSameTenant } from '../../../common/helpers/tenant.helper';
+import {
+  applyTenantFilter,
+  assertSameTenant,
+  resolveScopedCompanyId,
+} from '../../../common/helpers/tenant.helper';
 import { COLLECTION_NAMES } from '../../../database/json-schemas/constants';
 import { assertRegisterOwnership } from '../domain/treasury.formatters';
 import {
@@ -31,8 +35,12 @@ export class TreasurySummaryService {
     const regObjId = parseObjectIdOrThrow(registerId, 'ID de caja inválido');
     const db = getConnectedDb(this.connection);
     const registersCol = db.collection(COLLECTION_NAMES.CASH_REGISTERS);
-    const existing =
-      existingRegisterDoc ?? (await registersCol.findOne({ _id: regObjId }));
+    let existing = existingRegisterDoc;
+    if (!existing) {
+      const registerFilter: Record<string, unknown> = { _id: regObjId };
+      applyTenantFilter(registerFilter, resolveScopedCompanyId(user));
+      existing = (await registersCol.findOne(registerFilter)) ?? undefined;
+    }
 
     if (!existing) {
       throw new NotFoundException('Caja no encontrada');

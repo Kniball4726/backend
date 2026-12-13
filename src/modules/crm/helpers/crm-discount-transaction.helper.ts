@@ -95,16 +95,19 @@ export async function restoreDiscountInTransaction(
   customerId: string | Types.ObjectId,
   receiptNumber: string,
   session?: ClientSession,
+  companyId?: string | null,
 ): Promise<void> {
   const objId =
     customerId instanceof Types.ObjectId
       ? customerId
       : new Types.ObjectId(customerId);
+  const companyObjId = parseCompanyObjectId(companyId);
 
   await customerModel
     .updateOne(
       {
         _id: objId,
+        ...(companyObjId ? { companyId: companyObjId } : {}),
         'activeDiscount.consumedInSaleNumber': receiptNumber,
       },
       {
@@ -122,6 +125,7 @@ export async function restoreDiscountInTransaction(
     .updateOne(
       {
         _id: objId,
+        ...(companyObjId ? { companyId: companyObjId } : {}),
         'discountHistory.consumedInSaleNumber': receiptNumber,
       },
       {

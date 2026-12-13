@@ -173,14 +173,7 @@ export class ProductsService {
     const updated = companyObjId
       ? await this.productModel
           .findOneAndUpdate(
-            {
-              _id: new Types.ObjectId(id),
-              $or: [
-                { companyId: companyObjId },
-                { companyId: null },
-                { companyId: { $exists: false } },
-              ],
-            },
+            { _id: new Types.ObjectId(id), companyId: companyObjId },
             { $set: updatePayload },
             { new: true },
           )
@@ -204,14 +197,7 @@ export class ProductsService {
     const updated = companyObjId
       ? await this.productModel
           .findOneAndUpdate(
-            {
-              _id: new Types.ObjectId(id),
-              $or: [
-                { companyId: companyObjId },
-                { companyId: null },
-                { companyId: { $exists: false } },
-              ],
-            },
+            { _id: new Types.ObjectId(id), companyId: companyObjId },
             { $set: { isActive: false } },
             { new: true },
           )

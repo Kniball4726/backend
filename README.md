@@ -126,7 +126,7 @@ Crear un archivo `.env` en la raíz de este backend.
 | `CORS_ORIGINS` | No | vacío | Orígenes separados por comas. `*` permite todos. |
 | `ENABLE_SWAGGER` | No | habilitado fuera de producción | En producción, debe ser `true` para habilitar `/docs`. |
 | `STATIC_ROOT_PATH` | No | detección automática | Carpeta de una SPA/PWA compilada. |
-| `DB_AUTO_PROVISION` | No | `true` | Ejecuta schemas e índices al iniciar. |
+| `DB_AUTO_PROVISION` | No | `false` | Ejecuta schemas e índices al iniciar solo en desarrollo; bloqueado en producción. |
 | `DB_AUTO_SEED` | No | `false` | Ejecuta semillas al iniciar. |
 | `MERCADOPAGO_WEBHOOK_URL` | No | URL de producción conocida | URL pública que Mercado Pago llamará. |
 
@@ -209,7 +209,12 @@ Para incluir usuarios y datos iniciales:
 npm run db:seed
 ```
 
-El arranque puede ejecutar el mismo proceso con `DB_AUTO_PROVISION=true`. El seed adicional se controla con `DB_AUTO_SEED=true`.
+El arranque puede ejecutar el mismo proceso con `DB_AUTO_PROVISION=true` solo fuera de producción. En producción, el aprovisionamiento requiere un comando manual con `DATA_ENVIRONMENT=production` y `--confirm-production`, después de aplicar y validar el cambio en Sandbox. El seed adicional se controla con `DB_AUTO_SEED=true` únicamente fuera de producción.
+
+```bash
+# Producción: confirmar explícitamente el entorno antes de aplicar schemas/índices
+DATA_ENVIRONMENT=production npm run db:provision -- --confirm-production
+```
 
 ### Base de pruebas
 
@@ -512,7 +517,7 @@ El workflow de GitHub Actions ejecuta `npm ci`, typecheck, tests, build y audito
 1. Usar Node.js 22.
 2. Configurar las variables de entorno de producción.
 3. Definir secretos JWT y de cifrado de al menos 32 caracteres.
-4. Configurar `MONGODB_URI` con una base dedicada.
+4. Configurar `MONGODB_URI` con el clúster Atlas correspondiente al entorno.
 5. Ejecutar `npm ci`.
 6. Ejecutar `npm run build`.
 7. Ejecutar `npm run start:prod`.
@@ -522,8 +527,9 @@ El workflow de GitHub Actions ejecuta `npm ci`, typecheck, tests, build y audito
 
 En producción:
 
-- `DB_AUTO_PROVISION=true` permite mantener schemas e índices actualizados.
-- `DB_AUTO_SEED=true` puede crear/actualizar usuarios semilla; debe usarse con cuidado.
+- `DB_AUTO_PROVISION=false` y `DB_AUTO_SEED=false` deben mantenerse en el servicio web.
+- El arranque falla si `DB_AUTO_PROVISION=true`; usar el proceso manual confirmado para cambios DB-First.
+- No habilitar seeds al arrancar. La operación de seed requiere un procedimiento administrativo aprobado.
 - Los secretos de integraciones se cifran en reposo.
 - El webhook de Mercado Pago debe ser una URL pública HTTPS.
 - El backend escucha en `0.0.0.0`.

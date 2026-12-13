@@ -35,4 +35,5 @@ export interface AuthenticatedUser {
   isApiKey?: boolean;
   apiKeyPrefix?: string;
   scopes?: ApiKeyScope[];
+  requestId?: string;
 }

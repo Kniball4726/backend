@@ -147,7 +147,11 @@ export async function restoreSaleStockAndBuildReturns(params: {
   for (const item of sale.items) {
     const updatedProd = await productModel
       .findOneAndUpdate(
-        { _id: item.productId, trackInventory: true },
+        {
+          _id: item.productId,
+          trackInventory: true,
+          ...(sale.companyId ? { companyId: sale.companyId } : {}),
+        },
         { $inc: { stock: item.quantity } },
         { new: true, session },
       )

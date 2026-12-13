@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
 import * as forge from 'node-forge';
@@ -27,6 +28,7 @@ describe('Master Module (ApiKeysService & Security)', () => {
     mockApiKeysCol = {
       insertOne: jest.fn(),
       find: jest.fn(),
+      findOne: jest.fn().mockResolvedValue({ status: 'ACTIVE' }),
       findOneAndUpdate: jest.fn(),
     };
 
@@ -44,11 +46,13 @@ describe('Master Module (ApiKeysService & Security)', () => {
 
   describe('Generación de Claves API Externas (Zero-Knowledge Storage)', () => {
     it('debe generar una clave con prefijo jmk_live_, almacenar únicamente su hash SHA-256 y registrar auditoría', async () => {
+      const companyId = new Types.ObjectId();
       const actor = {
         sub: new Types.ObjectId().toString(),
         email: 'master@justimobile.com',
         fullName: 'Master User',
         role: UserRole.MASTER,
+        companyId: companyId.toString(),
       };
 
       mockApiKeysCol.insertOne.mockResolvedValue({ acknowledged: true });
@@ -70,6 +74,7 @@ describe('Master Module (ApiKeysService & Security)', () => {
       expect(mockApiKeysCol.insertOne).toHaveBeenCalledWith(
         expect.objectContaining({
           name: 'Integración Ecommerce',
+          companyId,
           keyHash: expect.any(String),
           isActive: true,
         }),
@@ -82,6 +87,43 @@ describe('Master Module (ApiKeysService & Security)', () => {
           actor,
         }),
       );
+    });
+
+    it('debe exigir una empresa seleccionada para crear una clave API', async () => {
+      const actor = {
+        sub: new Types.ObjectId().toString(),
+        email: 'master@justimobile.com',
+        fullName: 'Master User',
+        role: UserRole.MASTER,
+      };
+
+      await expect(
+        apiKeysService.createApiKey(
+          { name: 'Clave global', scopes: ['sales:read'] },
+          actor,
+        ),
+      ).rejects.toThrow(BadRequestException);
+      expect(mockApiKeysCol.insertOne).not.toHaveBeenCalled();
+    });
+
+    it('debe impedir crear claves API para una empresa suspendida', async () => {
+      const companyId = new Types.ObjectId();
+      const actor = {
+        sub: new Types.ObjectId().toString(),
+        email: 'master@justimobile.com',
+        fullName: 'Master User',
+        role: UserRole.MASTER,
+        companyId: companyId.toString(),
+      };
+      mockApiKeysCol.findOne.mockResolvedValue({ status: 'SUSPENDED' });
+
+      await expect(
+        apiKeysService.createApiKey(
+          { name: 'Clave suspendida', scopes: ['sales:read'] },
+          actor,
+        ),
+      ).rejects.toThrow(ForbiddenException);
+      expect(mockApiKeysCol.insertOne).not.toHaveBeenCalled();
     });
 
     it('debe revocar una clave API desactivándola y registrando auditoría', async () => {
@@ -485,6 +527,50 @@ describe('Master Module (ApiKeysService & Security)', () => {
       expect(resolvedAfip).toBeNull();
       expect(resolvedMp).toBeNull();
       SettingsService.resetCacheForTesting();
+    });
+
+    it('debe rechazar un companyId inválido sin recurrir a credenciales globales', async () => {
+      SettingsService.resetCacheForTesting();
+      const mockCompaniesCol = { findOne: jest.fn() };
+      const mockSettingsCol = { findOne: jest.fn() };
+      const mockDb = {
+        collection: jest.fn((name: string) =>
+          name === 'companies' ? mockCompaniesCol : mockSettingsCol,
+        ),
+      };
+      const settingsService = new SettingsService(
+        { db: mockDb } as any,
+        mockAuditService,
+      );
+
+      await expect(
+        settingsService.resolveIntegrationSettings('afip', 'not-an-object-id'),
+      ).rejects.toThrow(BadRequestException);
+      expect(mockCompaniesCol.findOne).not.toHaveBeenCalled();
+      expect(mockSettingsCol.findOne).not.toHaveBeenCalled();
+    });
+
+    it('debe rechazar una empresa inexistente sin recurrir a credenciales globales', async () => {
+      SettingsService.resetCacheForTesting();
+      const mockCompaniesCol = { findOne: jest.fn().mockResolvedValue(null) };
+      const mockSettingsCol = { findOne: jest.fn() };
+      const mockDb = {
+        collection: jest.fn((name: string) =>
+          name === 'companies' ? mockCompaniesCol : mockSettingsCol,
+        ),
+      };
+      const settingsService = new SettingsService(
+        { db: mockDb } as any,
+        mockAuditService,
+      );
+
+      await expect(
+        settingsService.resolveIntegrationSettings(
+          'afip',
+          new Types.ObjectId().toString(),
+        ),
+      ).rejects.toThrow(NotFoundException);
+      expect(mockSettingsCol.findOne).not.toHaveBeenCalled();
     });
   });
 

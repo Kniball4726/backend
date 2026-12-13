@@ -3,8 +3,10 @@ import { Connection, Model, Types } from 'mongoose';
 import { AuthenticatedUser } from '../../../common/enums/role.enum';
 import { parseObjectIdOrThrow } from '../../../common/helpers/mongo.helper';
 import {
+  applyTenantFilter,
   assertSameTenant,
   computeNetCashDrawerCents,
+  resolveScopedCompanyId,
 } from '../../../common/helpers/tenant.helper';
 import { COLLECTION_NAMES } from '../../../database/json-schemas/constants';
 import { ProductDocument } from '../../catalog/schemas/product.schema';
@@ -79,8 +81,10 @@ export async function executeSaleCancellation(params: {
     let cancelledDoc: Record<string, unknown> | null = null;
 
     await session.withTransaction(async () => {
+      const saleFilter: Record<string, unknown> = { _id: saleObjectId };
+      applyTenantFilter(saleFilter, resolveScopedCompanyId(actor));
       const sale = await saleModel
-        .findOne({ _id: saleObjectId })
+        .findOne(saleFilter)
         .session(session)
         .exec();
 
@@ -119,6 +123,7 @@ export async function executeSaleCancellation(params: {
           sale.customerId,
           sale.receiptNumber,
           session,
+          sale.companyId ? String(sale.companyId) : null,
         );
       }
 

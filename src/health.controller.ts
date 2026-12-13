@@ -21,6 +21,7 @@ export class HealthController {
       'Heartbeat y verificación de salud de MongoDB para monitoreo y cliente móvil',
   })
   async check() {
+    const dataEnvironment = this.resolveDataEnvironment();
     const readyState = this.connection?.readyState ?? 1;
     const isConnected = readyState === 1;
 
@@ -28,6 +29,7 @@ export class HealthController {
       throw new ServiceUnavailableException({
         status: 'degraded',
         service: 'justimobile-pos-crm-api',
+        dataEnvironment,
         database: { connected: false, readyState },
         serverTimestamp: new Date().toISOString(),
       });
@@ -43,6 +45,7 @@ export class HealthController {
         throw new ServiceUnavailableException({
           status: 'degraded',
           service: 'justimobile-pos-crm-api',
+          dataEnvironment,
           database: { connected: false, readyState },
           serverTimestamp: new Date().toISOString(),
         });
@@ -52,11 +55,22 @@ export class HealthController {
     return {
       status: 'ok',
       service: 'justimobile-pos-crm-api',
+      dataEnvironment,
       database: {
         connected: true,
         pingMs: dbPingMs,
       },
       serverTimestamp: new Date().toISOString(),
     };
+  }
+
+  private resolveDataEnvironment(): 'sandbox' | 'production' | 'unknown' {
+    const configuredEnvironment = process.env.DATA_ENVIRONMENT
+      ?.trim()
+      .toLowerCase();
+    return configuredEnvironment === 'sandbox' ||
+      configuredEnvironment === 'production'
+      ? configuredEnvironment
+      : 'unknown';
   }
 }

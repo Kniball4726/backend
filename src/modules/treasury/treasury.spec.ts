@@ -3,6 +3,8 @@ import { Types } from 'mongoose';
 import { BranchName, UserRole } from '../../common/enums/role.enum';
 import { TreasuryService } from './treasury.service';
 
+const defaultCompanyId = new Types.ObjectId();
+
 describe('Treasury Module (TreasuryService)', () => {
   let treasuryService: TreasuryService;
   let mockRegistersCol: any;
@@ -48,6 +50,7 @@ describe('Treasury Module (TreasuryService)', () => {
         fullName: 'Daniel Cajero',
         role: UserRole.CASHIER,
         branch: BranchName.LOCALES,
+        companyId: defaultCompanyId.toString(),
       };
 
       // Sin caja consolidada abierta
@@ -55,6 +58,7 @@ describe('Treasury Module (TreasuryService)', () => {
       // Pero YA tiene su propia caja abierta
       mockRegistersCol.findOne.mockResolvedValueOnce({
         _id: new Types.ObjectId(),
+        companyId: defaultCompanyId,
         userId: new Types.ObjectId(cashierSub),
         status: 'ABIERTA',
         boxType: 'Ventas Sucursal',
@@ -80,6 +84,7 @@ describe('Treasury Module (TreasuryService)', () => {
         fullName: 'Vendedor B',
         role: UserRole.CASHIER,
         branch: BranchName.LOCALES,
+        companyId: defaultCompanyId.toString(),
       };
 
       mockRegistersCol.findOne
@@ -108,11 +113,13 @@ describe('Treasury Module (TreasuryService)', () => {
         fullName: 'Admin',
         role: UserRole.ADMIN,
         branch: BranchName.LOCALES,
+        companyId: defaultCompanyId.toString(),
       };
 
       // findOne devuelve una caja abierta existente
       mockRegistersCol.findOne.mockResolvedValueOnce({
         _id: new Types.ObjectId(),
+        companyId: defaultCompanyId,
         status: 'ABIERTA',
         branch: BranchName.LOCALES,
       });
@@ -137,6 +144,7 @@ describe('Treasury Module (TreasuryService)', () => {
         fullName: 'Daniel Cajero',
         role: UserRole.CASHIER,
         branch: BranchName.LOCALES,
+        companyId: defaultCompanyId.toString(),
       };
 
       mockRegistersCol.findOne.mockResolvedValue(null);
@@ -170,11 +178,13 @@ describe('Treasury Module (TreasuryService)', () => {
         fullName: 'Cajero 1',
         role: UserRole.CASHIER,
         branch: BranchName.LOCALES,
+        companyId: defaultCompanyId.toString(),
       };
 
       // La caja pertenece al cajero 2
       mockRegistersCol.findOne.mockResolvedValueOnce({
         _id: new Types.ObjectId(regId),
+        companyId: defaultCompanyId,
         userId: new Types.ObjectId(cashier2Sub),
         status: 'ABIERTA',
         boxType: 'Ventas Sucursal',
@@ -191,11 +201,13 @@ describe('Treasury Module (TreasuryService)', () => {
         fullName: 'Admin',
         role: UserRole.ADMIN,
         branch: BranchName.LOCALES,
+        companyId: defaultCompanyId.toString(),
       };
 
       const now = new Date();
       mockRegistersCol.findOne.mockResolvedValueOnce({
         _id: new Types.ObjectId(regId),
+        companyId: defaultCompanyId,
         userId: new Types.ObjectId(),
         status: 'ABIERTA',
         openedAt: now,
@@ -221,11 +233,13 @@ describe('Treasury Module (TreasuryService)', () => {
         fullName: 'Daniel Cajero',
         role: UserRole.CASHIER,
         branch: BranchName.LOCALES,
+        companyId: defaultCompanyId.toString(),
       };
 
       const now = new Date();
       mockRegistersCol.findOne.mockResolvedValueOnce({
         _id: new Types.ObjectId(regId),
+        companyId: defaultCompanyId,
         userId: new Types.ObjectId(cashierSub),
         userFullName: 'Daniel Cajero',
         branch: BranchName.LOCALES,

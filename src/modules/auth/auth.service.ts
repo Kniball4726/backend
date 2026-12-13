@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   HttpException,
   HttpStatus,
   Injectable,
@@ -47,6 +48,20 @@ export class AuthService {
 
   static resetRateLimitForTesting(): void {
     AuthService.failedAttempts.clear();
+  }
+
+  private async assertUserTenant(
+    role: UserRole,
+    companyId: string | null,
+  ): Promise<void> {
+    if (role === UserRole.MASTER) return;
+    if (!companyId) {
+      throw new ForbiddenException({
+        code: 'TENANT_CONTEXT_REQUIRED',
+        message: 'La cuenta no tiene una empresa válida asignada.',
+      });
+    }
+    await assertCompanyIsActive(this.connection?.db, companyId);
   }
 
   private pruneExpiredFailedAttempts(now: number): void {
@@ -128,9 +143,7 @@ export class AuthService {
 
     const branch = user.branch || BranchName.LOCALES;
     const companyId = user.companyId ? user.companyId.toString() : null;
-    if (user.role !== UserRole.MASTER && companyId) {
-      await assertCompanyIsActive(this.connection?.db, companyId);
-    }
+    await this.assertUserTenant(user.role, companyId);
 
     const payload: AuthenticatedUser = {
       sub: user._id.toString(),
@@ -204,9 +217,7 @@ export class AuthService {
     }
 
     const companyId = user.companyId ? user.companyId.toString() : null;
-    if (user.role !== UserRole.MASTER && companyId) {
-      await assertCompanyIsActive(this.connection?.db, companyId);
-    }
+    await this.assertUserTenant(user.role, companyId);
 
     const payload: AuthenticatedUser = {
       sub: user._id.toString(),
@@ -252,10 +263,6 @@ export class AuthService {
 
     const branch = user.branch || BranchName.LOCALES;
     const companyId = user.companyId ? user.companyId.toString() : null;
-    if (user.role !== UserRole.MASTER && companyId) {
-      await assertCompanyIsActive(this.connection?.db, companyId);
-    }
-
     const newPasswordHash = await bcrypt.hash(dto.newPassword, 10);
     const payload: AuthenticatedUser = {
       sub: user._id.toString(),

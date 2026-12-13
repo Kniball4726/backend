@@ -131,6 +131,19 @@ describe('Companies & Multi-Tenant Branding Service', () => {
   });
 
   describe('Actualización de Marca y Logotipo', () => {
+    it('debe rechazar un ID inválido sin actualizar la marca por defecto', async () => {
+      await expect(
+        companiesService.updateBranding(
+          'not-an-object-id',
+          { companyName: 'No autorizado' },
+          mockActor,
+        ),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(mockCompaniesCol.findOne).not.toHaveBeenCalled();
+      expect(mockCompaniesCol.updateOne).not.toHaveBeenCalled();
+    });
+
     it('debe actualizar el nombre de la app y logotipo SVG dinámicamente', async () => {
       const companyId = new Types.ObjectId();
       mockCompaniesCol.findOne.mockResolvedValue({

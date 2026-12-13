@@ -32,6 +32,19 @@ async function runCli(): Promise<void> {
   }
 
   const runSeed = process.argv.includes('--seed');
+  if (process.env.NODE_ENV === 'production') {
+    if (process.env.DATA_ENVIRONMENT !== 'production') {
+      throw new Error(
+        'En producción, configura DATA_ENVIRONMENT=production antes de aprovisionar.',
+      );
+    }
+    if (!process.argv.includes('--confirm-production')) {
+      throw new Error(
+        'Aprovisionamiento de producción bloqueado. Verifica el servicio y la URI, y repite con --confirm-production.',
+      );
+    }
+  }
+
   console.log('Conectando a MongoDB Atlas...');
   const conn = await mongoose.connect(uri, {
     serverSelectionTimeoutMS: 8000,

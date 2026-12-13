@@ -24,6 +24,13 @@ function loadDotEnv(): void {
 
 async function runProvisionTestDb(): Promise<void> {
   loadDotEnv();
+  if (process.env.NODE_ENV === 'production' || process.env.DATA_ENVIRONMENT === 'production') {
+    console.error(
+      'ERROR: db:provision-test está bloqueado cuando la configuración indica Producción.',
+    );
+    process.exit(1);
+  }
+
   let uri = process.env.MONGODB_URI;
   if (!uri) {
     console.error('ERROR: MONGODB_URI no configurado en backend/.env');

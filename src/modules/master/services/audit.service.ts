@@ -28,8 +28,6 @@ export class AuditService {
     companyId?: string | null;
     metadata?: Record<string, unknown>;
   }): Promise<void> {
-    if (!this.connection.db) return;
-
     const actorIdentifier =
       (params.actor.isApiKey
         ? params.actor.apiKeyPrefix || params.actor.email
@@ -45,12 +43,13 @@ export class AuditService {
     );
     const companyObjId = parseCompanyObjectId(resolvedCompanyId);
 
-    await this.connection.db.collection(COLLECTION_NAMES.AUDIT_LOGS).insertOne({
+    await this.db.collection(COLLECTION_NAMES.AUDIT_LOGS).insertOne({
       _id: new Types.ObjectId(),
       companyId: companyObjId ?? null,
       action: params.action,
       actorType: params.actor.isApiKey ? 'API_KEY' : 'USER',
       actorIdentifier,
+      requestId: params.actor.requestId ?? null,
       targetCollection: params.targetCollection ?? null,
       targetId: params.targetId ?? null,
       metadata: params.metadata ?? null,

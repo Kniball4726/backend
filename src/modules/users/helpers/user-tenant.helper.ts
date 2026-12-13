@@ -1,6 +1,7 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { Types } from 'mongoose';
 import { AuthenticatedUser, UserRole } from '../../../common/enums/role.enum';
+import { assertActorTenantScope } from '../../../common/helpers/tenant.helper';
 import { ConnectedMongoDb } from '../../../common/helpers/mongo.helper';
 import { COLLECTION_NAMES } from '../../../database/json-schemas/constants';
 
@@ -12,25 +13,7 @@ export interface ResolvedCompanyAssignment {
 interface CompanyRecord {
   _id: Types.ObjectId;
   name: string;
-}
-
-async function findDefaultCompany(
-  db?: ConnectedMongoDb,
-): Promise<ResolvedCompanyAssignment> {
-  if (!db) {
-    return { companyId: null, companyName: null };
-  }
-  const defaultCompany = await db
-    .collection<CompanyRecord>(COLLECTION_NAMES.COMPANIES)
-    .findOne({ isDefault: true });
-
-  if (!defaultCompany) {
-    return { companyId: null, companyName: null };
-  }
-  return {
-    companyId: defaultCompany._id,
-    companyName: defaultCompany.name,
-  };
+  status?: string;
 }
 
 export async function resolveCompanyForNewUser(params: {
@@ -42,32 +25,45 @@ export async function resolveCompanyForNewUser(params: {
   const { requesterRole, requesterUser, requestedCompanyId, db } = params;
 
   if (requesterRole === UserRole.ADMIN) {
-    if (
-      requesterUser?.companyId &&
-      Types.ObjectId.isValid(requesterUser.companyId)
-    ) {
-      return {
-        companyId: new Types.ObjectId(requesterUser.companyId),
-        companyName: requesterUser.companyName || null,
-      };
+    if (!requesterUser) {
+      throw new ForbiddenException(
+        'La operación requiere un administrador autenticado.',
+      );
     }
-    return findDefaultCompany(db);
+    const companyId = assertActorTenantScope(requesterUser);
+    if (!companyId) {
+      throw new ForbiddenException(
+        'El administrador no tiene una empresa asignada.',
+      );
+    }
+    return {
+      companyId: new Types.ObjectId(companyId),
+      companyName: requesterUser.companyName || null,
+    };
   }
 
   if (requesterRole === UserRole.MASTER) {
-    if (requestedCompanyId && Types.ObjectId.isValid(requestedCompanyId) && db) {
-      const company = await db
-        .collection<CompanyRecord>(COLLECTION_NAMES.COMPANIES)
-        .findOne({ _id: new Types.ObjectId(requestedCompanyId) });
-      if (!company) {
-        throw new BadRequestException('La empresa seleccionada no existe');
-      }
-      return {
-        companyId: company._id,
-        companyName: company.name,
-      };
+    const companyId = requestedCompanyId?.trim() || requesterUser?.companyId || null;
+    if (!companyId) {
+      return { companyId: null, companyName: null };
     }
-    return findDefaultCompany(db);
+    if (!Types.ObjectId.isValid(companyId)) {
+      throw new BadRequestException('La empresa seleccionada no es válida');
+    }
+    if (!db) {
+      throw new BadRequestException(
+        'No se pudo validar la empresa seleccionada.',
+      );
+    }
+    const company = await db
+        .collection<CompanyRecord>(COLLECTION_NAMES.COMPANIES)
+        .findOne({ _id: new Types.ObjectId(companyId) });
+    if (!company || company.status !== 'ACTIVE') {
+      throw new BadRequestException(
+        'La empresa seleccionada no existe o no está activa.',
+      );
+    }
+    return { companyId: company._id, companyName: company.name };
   }
 
   return { companyId: null, companyName: null };
@@ -81,14 +77,19 @@ export function buildUsersListQuery(params: {
   const { requesterRole, requesterUser, companyIdFilter } = params;
   const query: Record<string, unknown> = {};
 
-  if (requesterRole === UserRole.ADMIN && requesterUser?.companyId) {
-    if (Types.ObjectId.isValid(requesterUser.companyId)) {
-      query.companyId = new Types.ObjectId(requesterUser.companyId);
+  if (requesterRole === UserRole.ADMIN) {
+    const companyId = assertActorTenantScope(requesterUser);
+    if (!companyId) {
+      throw new ForbiddenException(
+        'El administrador no tiene una empresa asignada.',
+      );
     }
-  } else if (requesterRole === UserRole.MASTER && companyIdFilter) {
-    if (Types.ObjectId.isValid(companyIdFilter)) {
-      query.companyId = new Types.ObjectId(companyIdFilter);
+    query.companyId = new Types.ObjectId(companyId);
+  } else if (requesterRole === UserRole.MASTER && companyIdFilter !== undefined) {
+    if (!Types.ObjectId.isValid(companyIdFilter)) {
+      throw new BadRequestException('El filtro de empresa no es válido');
     }
+    query.companyId = new Types.ObjectId(companyIdFilter);
   }
 
   return query;

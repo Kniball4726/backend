@@ -1,4 +1,8 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectConnection } from '@nestjs/mongoose';
 import { Connection, Types } from 'mongoose';
 import { AuthenticatedUser } from '../../../common/enums/role.enum';
@@ -29,8 +33,15 @@ export class CompanyBrandingService {
     const col = this.db.collection(COLLECTION_NAMES.COMPANIES);
     let doc: any = null;
 
-    if (companyId && Types.ObjectId.isValid(companyId)) {
+    if (companyId !== undefined && companyId !== null) {
+      if (!Types.ObjectId.isValid(companyId)) {
+        throw new BadRequestException('El ID de empresa no es válido.');
+      }
       doc = await col.findOne({ _id: new Types.ObjectId(companyId) });
+      if (!doc) {
+        throw new NotFoundException('La empresa seleccionada no existe.');
+      }
+      return doc;
     }
 
     if (!doc) {
