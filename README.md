@@ -44,7 +44,7 @@ La API utiliza una estrategia **DB-First**: los esquemas `$jsonSchema`, índices
 
 | Área | Tecnología |
 | --- | --- |
-| Runtime | Node.js 22 |
+| Runtime | Node.js 24.9+ |
 | Framework | NestJS 11 |
 | HTTP server | Fastify 5 |
 | Base de datos | MongoDB Atlas / MongoDB con Mongoose 9 |
@@ -84,7 +84,7 @@ La aplicación usa:
 
 ## Requisitos
 
-- Node.js **22.x**.
+- Node.js **24.9 o superior**.
 - npm.
 - Una instancia MongoDB accesible. Se recomienda MongoDB Atlas.
 - Para AFIP: CUIT, certificado, clave privada y configuración de punto de venta.
