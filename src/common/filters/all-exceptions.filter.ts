@@ -39,7 +39,14 @@ export class AllExceptionsFilter implements ExceptionFilter {
       status = HttpStatus.BAD_REQUEST;
       code = 'VALIDATION_ERROR';
       message = 'Los datos enviados no cumplen con el esquema requerido';
-      details = exception.getZodError().flatten();
+      const zodError = exception.getZodError();
+      details =
+        typeof zodError === 'object' &&
+        zodError !== null &&
+        'flatten' in zodError &&
+        typeof zodError.flatten === 'function'
+          ? zodError.flatten()
+          : zodError;
     } else if (exception instanceof HttpException) {
       status = exception.getStatus();
       const response = exception.getResponse();
