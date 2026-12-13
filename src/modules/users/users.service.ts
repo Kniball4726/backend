@@ -141,7 +141,9 @@ export class UsersService {
     );
 
     const updated = await this.userModel
-      .findOneAndUpdate(targetFilter, { $set: { branch } }, { new: true })
+      .findOneAndUpdate(targetFilter, { $set: { branch } }, {
+        returnDocument: 'after',
+      })
       .select('-passwordHash -refreshTokenHash')
       .lean();
     if (!updated) {
@@ -192,7 +194,9 @@ export class UsersService {
     }
 
     const updated = await this.userModel
-      .findOneAndUpdate(targetFilter, { $set: updateSet }, { new: true })
+      .findOneAndUpdate(targetFilter, { $set: updateSet }, {
+        returnDocument: 'after',
+      })
       .select('-passwordHash -refreshTokenHash')
       .lean();
     if (!updated) {

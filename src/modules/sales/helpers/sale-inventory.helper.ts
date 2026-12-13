@@ -89,7 +89,7 @@ export async function deductCartStockAndBuildLines(params: {
           {
             $inc: { stock: -reqItem.quantity },
           },
-          { new: true, session },
+          { returnDocument: 'after', session },
         )
         .exec();
 
@@ -153,7 +153,7 @@ export async function restoreSaleStockAndBuildReturns(params: {
           ...(sale.companyId ? { companyId: sale.companyId } : {}),
         },
         { $inc: { stock: item.quantity } },
-        { new: true, session },
+        { returnDocument: 'after', session },
       )
       .exec();
 

@@ -87,7 +87,9 @@ export class CategoriesService {
     if (companyObjId) targetFilter.companyId = companyObjId;
 
     const updated = await this.categoryModel
-      .findOneAndUpdate(targetFilter, { $set: updateSet }, { new: true })
+      .findOneAndUpdate(targetFilter, { $set: updateSet }, {
+        returnDocument: 'after',
+      })
       .lean();
     if (!updated) {
       throw new NotFoundException('Categoría no encontrada');
@@ -123,7 +125,7 @@ export class CategoriesService {
       .findOneAndUpdate(
         targetFilter,
         { $set: { isActive: false } },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean();
     if (!updated) {

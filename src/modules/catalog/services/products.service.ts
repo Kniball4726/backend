@@ -175,11 +175,13 @@ export class ProductsService {
           .findOneAndUpdate(
             { _id: new Types.ObjectId(id), companyId: companyObjId },
             { $set: updatePayload },
-            { new: true },
+            { returnDocument: 'after' },
           )
           .lean()
       : await this.productModel
-          .findByIdAndUpdate(id, { $set: updatePayload }, { new: true })
+          .findByIdAndUpdate(id, { $set: updatePayload }, {
+            returnDocument: 'after',
+          })
           .lean();
 
     if (!updated) {
@@ -199,11 +201,13 @@ export class ProductsService {
           .findOneAndUpdate(
             { _id: new Types.ObjectId(id), companyId: companyObjId },
             { $set: { isActive: false } },
-            { new: true },
+            { returnDocument: 'after' },
           )
           .lean()
       : await this.productModel
-          .findByIdAndUpdate(id, { $set: { isActive: false } }, { new: true })
+          .findByIdAndUpdate(id, { $set: { isActive: false } }, {
+            returnDocument: 'after',
+          })
           .lean();
 
     if (!updated) {

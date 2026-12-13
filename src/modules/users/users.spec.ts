@@ -359,7 +359,7 @@ describe('Users Module (UsersService)', () => {
       expect(mockUserModel.findOneAndUpdate).toHaveBeenCalledWith(
         { _id: new Types.ObjectId(targetId), companyId: new Types.ObjectId(companyId) },
         { $set: { isActive: false, refreshTokenHash: null } },
-        { new: true },
+        { returnDocument: 'after' },
       );
     });
 
