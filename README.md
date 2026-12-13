@@ -602,7 +602,9 @@ ENABLE_SWAGGER=true
 
 ### CORS rechazado
 
-Agregar el origen exacto del cliente a `CORS_ORIGINS`, separado por comas:
+Agregar el origen exacto del cliente a `CORS_ORIGINS`, separado por comas. La API
+también debe permitir los métodos HTTP utilizados por el cliente, incluido `PATCH`
+para cerrar cajas:
 
 ```dotenv
 CORS_ORIGINS=https://app.example.com,https://admin.example.com

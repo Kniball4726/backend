@@ -133,6 +133,7 @@ async function bootstrap() {
     .filter(Boolean);
 
   app.enableCors({
+    methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'],
     origin: (origin, callback) => {
       // Permitir requests server-to-server / healthchecks / curl sin Origin
       if (!origin) return callback(null, true);
